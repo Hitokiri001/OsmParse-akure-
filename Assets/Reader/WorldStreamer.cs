@@ -48,6 +48,15 @@ public class WorldStreamer : MonoBehaviour
     [Header("Player")]
     public Transform PlayerTransform;
 
+    [Header("Performance")]
+    [Tooltip("Explicit frame rate target. QualitySettings.vSyncCount is 0 " +
+             "across every quality level in this project already, but without " +
+             "an explicit Application.targetFrameRate the engine has no upper " +
+             "bound to aim for and platform-default frame pacing (which varied " +
+             "device-to-device and landed at an unintended ~30fps here) takes " +
+             "over instead. -1 means uncapped.")]
+    public int TargetFrameRate = 60;
+
     [Header("Debug")]
     public bool ShowDebugLogs = false;
 
@@ -59,6 +68,19 @@ public class WorldStreamer : MonoBehaviour
 
     private void Start()
     {
+        Application.targetFrameRate = TargetFrameRate;
+
+        // Unity's built-in Development Console (the "Display Stats" /
+        // "Bottlenecks" panel — not our own DeviceStatsOverlay) is enabled
+        // by default in every Development Build and triggers off a
+        // multi-finger touch gesture. With several on-screen buttons
+        // clustered in the corners, normal multi-finger contact while
+        // holding the phone in landscape easily satisfies that gesture by
+        // accident — this has nothing to do with any specific button being
+        // wired wrong. Disabling it here since it's not something we want
+        // interrupting gameplay during testing.
+        Debug.developerConsoleEnabled = false;
+
         Mercator.SetOrigin(OriginLatitude, OriginLongitude);
 
         LandChunk.LODDistances = LandLODDistances;
@@ -101,10 +123,16 @@ public class WorldStreamer : MonoBehaviour
                 System.IO.Path.Combine(
                     Application.streamingAssetsPath, "Splatmaps"));
         }
+        else
+        {
+            Debug.LogWarning("[WorldStreamer] No VegetationLoader on this GameObject — " +
+                             "vegetation will not spawn. Add one if it's expected to.");
+        }
 
         if (!(SRTMHeightmap.Instance?.IsLoaded ?? false))
-            Debug.LogWarning("[WorldStreamer] SRTMHeightmap not loaded — " +
-                             "terrain will not generate until SRTM files are in StreamingAssets/SRTM/");
+            Debug.LogWarning("[WorldStreamer] SRTMHeightmap not loaded yet — " +
+                             "terrain will populate once StreamingAssets/SRTM/ finishes loading " +
+                             "(this is now asynchronous; see SRTMHeightmap.cs).");
 
         Debug.Log($"[WorldStreamer] Ready — tiles: {tilesPath}");
     }

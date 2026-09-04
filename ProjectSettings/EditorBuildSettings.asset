@@ -11,5 +11,9 @@ EditorBuildSettings:
   m_configObjects:
     com.unity.adaptiveperformance.loader_settings: {fileID: 11400000, guid: 07dd637e96b7c3f4aa8881086acec447,
       type: 2}
+    com.unity.adaptiveperformance.samsung.android.provider_settings: {fileID: 11400000,
+      guid: e0a5bd2ed3f6b9446b49ea593a6870c1, type: 2}
     com.unity.adaptiveperformance.simulator.provider_settings: {fileID: 11400000,
       guid: d984e02ed76ee544588ae48fff78934f, type: 2}
+    com.unity.input.settings.actions: {fileID: -944628639613478452, guid: dcd7644b2b98d0ad49d32f519ec79d62,
+      type: 3}

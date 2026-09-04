@@ -113,7 +113,14 @@ public static class TerrainMesher
         if (data == null) return null;
 
         var mesh = new Mesh();
-        mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+        // Only use UInt32 indices when actually needed (>65535 verts).
+        // Our largest LOD grid (65x65 = 4225 verts) never comes close, so
+        // this always resolves to UInt16 — half the index buffer size, and
+        // measurably cheaper on budget mobile GPUs (OpenGL ES / Mali /
+        // PowerVR tiers) than forcing 32-bit unconditionally.
+        mesh.indexFormat = data.Vertices.Length > 65535
+            ? UnityEngine.Rendering.IndexFormat.UInt32
+            : UnityEngine.Rendering.IndexFormat.UInt16;
         mesh.SetVertices(data.Vertices);
         mesh.SetTriangles(data.Triangles, 0);
         mesh.SetUVs(0, data.UVs);

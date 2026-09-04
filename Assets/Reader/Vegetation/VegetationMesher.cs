@@ -4,7 +4,15 @@
 //
 // Placement priority:
 //   1. OSM natural=tree nodes   (from TileData.Trees — real surveyed positions)
-//   2. WorldCover G-channel     (Forest/Shrubland density — fills unmapped areas)
+//   2. WorldCover G/R channels  (Forest/Shrubland + Cropland density — fills unmapped areas)
+//
+// Species assignment:
+//   No fixed species-to-source mapping any more. Every placement (OSM or
+//   density-fallback) gets a species index chosen uniformly at random from
+//   [0, speciesCount) via the chunk-seeded System.Random — deterministic
+//   per chunk coord, so the same chunk always looks the same across
+//   sessions/platforms, but with full variety across whatever species are
+//   actually wired into VegetationLoader.BillboardPrefabs.
 //
 // Exclusion rules (both sources):
 //   - Splatmap A channel > WaterThreshold  → water, skip
@@ -16,12 +24,51 @@ using UnityEngine;
 
 public static class VegetationMesher
 {
+    // ── Tunable density shaping ──────────────────────────────────────────────
+    // Not const — VegetationLoader pushes Inspector values in here at
+    // Initialize() (same pattern as VegetationChunk.BillDistance), so these
+    // can be iterated on live in Play mode instead of requiring a recompile.
+    // Safe to read from background threads: written once on the main thread
+    // before any chunk build starts, never mutated concurrently after that.
+
+    /// Splatmap G (Forest/Shrubland) value above which a cell is eligible for
+    /// forest-density placement at all. Raised from an earlier 0.25 default —
+    /// that low a bar classified most moderately-wooded land as full forest,
+    /// which is why sparse savanna/farmland terrain (e.g. Akure) was
+    /// rendering as a uniform dense canopy.
+    public static float ForestThreshold = 0.55f;
+
+    /// Splatmap R (Grassland/Cropland) value above which sparse, scattered
+    /// trees are placed even outside real forest cells — this is the WorldCover
+    /// channel most likely to read as "grass" rather than "trees"; see
+    /// CropDensityMultiplier to keep it sparse rather than forest-dense.
+    public static float CropThreshold = 0.45f;
+
+    /// Shapes how density scales with G once past ForestThreshold. 1 = linear
+    /// (old behaviour — a cell just past the threshold already gets a
+    /// meaningful tree count). Whole-number steps above 1 push mid-range G
+    /// values toward sparse and reserve full density for only the highest-G
+    /// (genuinely dense forest) cells — e.g. 2 = squared falloff, 3 = cubed.
+    public static int DensityCurvePower = 2;
+
+    /// Max trees placed per splatmap cell (~30m at 33x33/1000m chunks) at
+    /// full density. Directly caps how dense even the densest patches look.
+    public static int MaxTreesPerCell = 2;
+
+    /// Cropland/grassland trees are meant to read as scattered savanna trees,
+    /// not forest — this multiplies their density independently of the
+    /// forest curve above, so grass-classified land stays sparse even at
+    /// high DensityScale.
+    public static float CropDensityMultiplier = 0.15f;
+
+    /// Minimum distance in metres between any two placed trees (OSM or
+    /// density fallback). Larger values thin out visually "touching" canopy
+    /// even at the same per-cell tree count.
+    public static float MinTreeSpacing = 10f;
+
     // ── Constants ────────────────────────────────────────────────────────────
 
     public const float WaterThreshold  = 0.3f;  // splatmap A above this = water
-    public const float ForestThreshold = 0.25f; // splatmap G above this = forest
-    public const float CropThreshold   = 0.40f; // splatmap R above this = cropland
-    public const float MinTreeSpacing  = 7f;     // metres — prevents overlap
     public const float RoadBuffer      = 5f;     // metres added beyond road half-width
 
     // Road half-widths by OSM highway tag value.
@@ -48,7 +95,8 @@ public static class VegetationMesher
     public struct TreePlacement
     {
         public Vector3 WorldPosition;
-        /// <summary>0 = Oil Palm  1 = Tropical Hardwood  2 = Farmland Crop</summary>
+        /// <summary>Index into VegetationLoader.BillboardPrefabs — chosen uniformly
+        /// at random per placement, seeded per chunk for deterministic results.</summary>
         public int     SpeciesIndex;
         public bool    FromOSM;  // false = WorldCover density placement
     }
@@ -58,6 +106,8 @@ public static class VegetationMesher
     ///   Pass null to skip WorldCover density fallback.</param>
     /// <param name="worldBounds">Rect in world XZ: x=west edge, y=south edge.</param>
     /// <param name="getElevation">Thread-safe elevation callback (SRTMHeightmap.Instance.GetElevation).</param>
+    /// <param name="speciesCount">Number of species slots available (BillboardPrefabs.Length).
+    ///   Every placement gets a random index in [0, speciesCount). Clamped to at least 1.</param>
     /// <param name="densityScale">0 = no density trees, 1 = full density.</param>
     /// <param name="seed">Deterministic seed — use chunk coord hash for stable results on reload.</param>
     public static List<TreePlacement> Build(
@@ -65,11 +115,14 @@ public static class VegetationMesher
         Color32[]                        splatmap,
         Rect                             worldBounds,
         System.Func<float, float, float> getElevation,
+        int                               speciesCount,
         float                            densityScale = 1f,
         uint                             seed         = 12345)
     {
         var result = new List<TreePlacement>(64);
         var rng    = new System.Random((int)seed);
+
+        speciesCount = Mathf.Max(1, speciesCount);
 
         // ── Pass 1: OSM natural=tree nodes ───────────────────────────────────
         foreach (var node in tile.Trees)
@@ -85,7 +138,7 @@ public static class VegetationMesher
             result.Add(new TreePlacement
             {
                 WorldPosition = new Vector3(wx, getElevation(wx, wz), wz),
-                SpeciesIndex  = 0,    // Oil Palm — dominant surveyed species in Akure
+                SpeciesIndex  = rng.Next(speciesCount),
                 FromOSM       = true
             });
         }
@@ -106,31 +159,39 @@ public static class VegetationMesher
 
                 if (a > WaterThreshold) continue;
 
-                int   species = -1;
-                float density = 0f;
-
+                // g/r only decide WHETHER and HOW MANY trees go here now —
+                // species is no longer tied to which channel triggered placement.
+                float density;
                 if (g > ForestThreshold)
                 {
-                    species = 1;                        // Hardwood
-                    density = g * densityScale;
+                    // 0 at threshold, 1 at g=1 — then curved so only the
+                    // highest-G cells (genuinely dense forest) approach full
+                    // density; cells just past the threshold stay sparse.
+                    float t = Mathf.InverseLerp(ForestThreshold, 1f, g);
+                    density = Mathf.Pow(t, DensityCurvePower) * densityScale;
                 }
                 else if (r > CropThreshold)
                 {
-                    species = 2;                        // Farmland Crop
-                    density = r * 0.5f * densityScale;
+                    // Scattered savanna trees, not forest — independently
+                    // sparse regardless of how high r climbs.
+                    density = r * CropDensityMultiplier * densityScale;
+                }
+                else
+                {
+                    continue;
                 }
 
-                if (species < 0 || density < 0.05f) continue;
+                if (density < 0.05f) continue;
 
                 // World centre of this splatmap cell
                 float cx = worldBounds.x + (px + 0.5f) * cellW;
                 float cz = worldBounds.y + (py + 0.5f) * cellH;
 
-                // Up to 3 trees per cell, scaled by density
-                int count = Mathf.RoundToInt(density * 3f);
+                // Up to MaxTreesPerCell trees per cell, scaled by density
+                int count = Mathf.RoundToInt(density * MaxTreesPerCell);
                 if (rng.NextDouble() < 0.3)
                     count += rng.NextDouble() < 0.5 ? 1 : -1;
-                count = Mathf.Clamp(count, 0, 4);
+                count = Mathf.Clamp(count, 0, MaxTreesPerCell);
 
                 for (int t = 0; t < count; t++)
                 {
@@ -145,7 +206,7 @@ public static class VegetationMesher
                     result.Add(new TreePlacement
                     {
                         WorldPosition = new Vector3(wx, getElevation(wx, wz), wz),
-                        SpeciesIndex  = species,
+                        SpeciesIndex  = rng.Next(speciesCount),
                         FromOSM       = false
                     });
                 }

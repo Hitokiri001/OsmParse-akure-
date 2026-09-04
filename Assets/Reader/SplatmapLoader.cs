@@ -1,17 +1,26 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
 
 /// <summary>
 /// Loads per-chunk WorldCover splatmap textures and blends chunk borders
 /// so land cover transitions smoothly across chunk boundaries.
 ///
+/// Reads go through StreamingAssetsReader rather than System.IO.File
+/// directly — on Android, StreamingAssets lives inside the compressed APK,
+/// which System.IO cannot read at all (see StreamingAssetsReader.cs for the
+/// full story — same root cause as OsmLoader/SRTMHeightmap). This makes
+/// GetSplatmap asynchronous; LandChunk.ApplyMesh calls it fire-and-forget so
+/// terrain geometry still appears immediately and the texture fills in a
+/// moment later, rather than blocking mesh application on a file read.
+///
 /// How it works:
 ///   Raw pixels for every requested chunk AND its four neighbours are loaded
-///   from disk immediately. When a chunk's splatmap is built, all four
-///   neighbours are available. When a new chunk loads it also invalidates
-///   the cached blended textures of its four neighbours so they get reblended
-///   on next access with the newly available pixel data.
+///   (now asynchronously) from disk. When a chunk's splatmap is built, all
+///   four neighbours are available. When a new chunk loads it also
+///   invalidates the cached blended textures of its four neighbours so they
+///   get reblended on next access with the newly available pixel data.
 ///
 /// Each splatmap is 33x33 RGBA:
 ///   R = Grassland/Cropland  G = Forest/Shrubland
@@ -35,6 +44,11 @@ public class SplatmapLoader : MonoBehaviour
 
     // Raw pixel arrays read from disk — kept permanently for neighbour blending
     private readonly Dictionary<Vector2Int, Color[]>   _rawPixels = new();
+
+    // In-flight raw-pixel loads, keyed by coord — dedupes concurrent
+    // requests for the same coord (e.g. a chunk and its neighbour both
+    // needing the same tile at once) rather than reading it twice.
+    private readonly Dictionary<Vector2Int, Task> _loadingRaw = new();
 
     // Final blended GPU textures
     private readonly Dictionary<Vector2Int, Texture2D> _cache     = new();
@@ -67,32 +81,45 @@ public class SplatmapLoader : MonoBehaviour
         _fallback.wrapMode   = TextureWrapMode.Clamp;
         _fallback.filterMode = FilterMode.Bilinear;
 
+        // Directory.Exists/GetFiles can't see inside the APK on Android —
+        // this count is an Editor/desktop-only diagnostic. On Android we
+        // just confirm readiness; the first per-chunk read will surface any
+        // real problem via its own log message.
+#if UNITY_ANDROID && !UNITY_EDITOR
+        Debug.Log($"[SplatmapLoader] Ready — reading per-chunk from {_splatDir}");
+#else
         if (!Directory.Exists(_splatDir))
             Debug.LogWarning($"[SplatmapLoader] Folder not found: {_splatDir}");
         else
             Debug.Log($"[SplatmapLoader] Ready — " +
                       $"{Directory.GetFiles(_splatDir, "*.png").Length} splatmaps in {_splatDir}");
+#endif
     }
 
     /// <summary>
-    /// Returns a blended splatmap for the chunk. Thread-safe to call from main thread.
-    /// Loads this chunk's raw pixels, pre-fetches all four neighbours from disk,
-    /// then invalidates any neighbour cached textures so they reblend on next access.
+    /// Returns a blended splatmap for the chunk. Safe to call from the main
+    /// thread; internally awaits async reads (Android-safe — see
+    /// StreamingAssetsReader.cs). Loads this chunk's raw pixels, pre-fetches
+    /// all four neighbours, then invalidates any neighbour cached textures
+    /// so they reblend with this chunk's data on their next access.
     /// </summary>
-    public Texture2D GetSplatmap(Vector2Int coord)
+    public async Task<Texture2D> GetSplatmapAsync(Vector2Int coord)
     {
-        // Load raw pixels for this chunk if not already loaded
         bool isNew = !_rawPixels.ContainsKey(coord);
-        LoadRawIfNeeded(coord);
+        await LoadRawIfNeededAsync(coord);
 
         if (!_rawPixels.ContainsKey(coord)) return _fallback; // file missing
 
-        // Pre-fetch all four neighbours from disk so they're available for blending
-        foreach (var offset in _neighbours)
-            LoadRawIfNeeded(coord + offset);
+        // Pre-fetch all four neighbours concurrently so they're available
+        // for blending as soon as possible, rather than one at a time.
+        var neighbourTasks = new Task[_neighbours.Length];
+        for (int i = 0; i < _neighbours.Length; i++)
+            neighbourTasks[i] = LoadRawIfNeededAsync(coord + _neighbours[i]);
+        await Task.WhenAll(neighbourTasks);
 
-        // If this is a new raw pixel load, invalidate neighbours' cached textures
-        // so they get reblended with this chunk's data on their next access
+        // If this is a new raw pixel load, invalidate neighbours' cached
+        // textures so they get reblended with this chunk's data on their
+        // next access.
         if (isNew)
         {
             foreach (var offset in _neighbours)
@@ -143,15 +170,12 @@ public class SplatmapLoader : MonoBehaviour
 
         for (int b = 0; b < border; b++)
         {
-            // t=0 at the outermost pixel → full neighbour value
-            // t=1 at the inner edge of blend zone → full own value
             float t             = (float)b / border;
             float smooth        = t * t * (3f - 2f * t); // smoothstep
             float neighbourW    = 1f - smooth;            // strong at edge, zero inside
 
             for (int i = 0; i < size; i++)
             {
-                // North edge — row (size-1-b) blends toward north's row b
                 if (north != null)
                 {
                     int mine  = Idx(i, size - 1 - b, size);
@@ -159,7 +183,6 @@ public class SplatmapLoader : MonoBehaviour
                     blended[mine] = Color.Lerp(blended[mine], north[theirs], neighbourW);
                 }
 
-                // South edge — row b blends toward south's row (size-1-b)
                 if (south != null)
                 {
                     int mine   = Idx(i, b, size);
@@ -167,7 +190,6 @@ public class SplatmapLoader : MonoBehaviour
                     blended[mine] = Color.Lerp(blended[mine], south[theirs], neighbourW);
                 }
 
-                // East edge — column (size-1-b) blends toward east's column b
                 if (east != null)
                 {
                     int mine   = Idx(size - 1 - b, i, size);
@@ -175,7 +197,6 @@ public class SplatmapLoader : MonoBehaviour
                     blended[mine] = Color.Lerp(blended[mine], east[theirs], neighbourW);
                 }
 
-                // West edge — column b blends toward west's column (size-1-b)
                 if (west != null)
                 {
                     int mine   = Idx(b, i, size);
@@ -199,22 +220,42 @@ public class SplatmapLoader : MonoBehaviour
     private static int Idx(int col, int row, int size) => row * size + col;
 
     // -----------------------------------------------------------------------
-    // Raw pixel loading
+    // Raw pixel loading (async, Android-safe, dedupes concurrent requests)
     // -----------------------------------------------------------------------
 
-    private void LoadRawIfNeeded(Vector2Int coord)
+    private Task LoadRawIfNeededAsync(Vector2Int coord)
     {
-        if (_rawPixels.ContainsKey(coord)) return;
+        if (_rawPixels.ContainsKey(coord)) return Task.CompletedTask;
+        if (_loadingRaw.TryGetValue(coord, out var inFlight)) return inFlight;
 
-        string path = Path.Combine(_splatDir, $"splatmap_{coord.x}_{coord.y}.png");
-        if (!File.Exists(path)) return;
+        var task = LoadRawCoreAsync(coord);
+        _loadingRaw[coord] = task;
+        return task;
+    }
 
-        byte[]    bytes = File.ReadAllBytes(path);
-        Texture2D tmp   = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        tmp.LoadImage(bytes);
-        _splatSize        = tmp.width;
-        _rawPixels[coord] = tmp.GetPixels();
-        Destroy(tmp);
+    private async Task LoadRawCoreAsync(Vector2Int coord)
+    {
+        try
+        {
+            string path = Path.Combine(_splatDir, $"splatmap_{coord.x}_{coord.y}.png");
+            byte[] bytes = await StreamingAssetsReader.ReadBytesAsync(path);
+            if (bytes == null) return; // file missing — leave un-cached, caller falls back to _fallback
+
+            Texture2D tmp = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            if (!tmp.LoadImage(bytes))
+            {
+                Destroy(tmp);
+                return;
+            }
+
+            _splatSize        = tmp.width;
+            _rawPixels[coord] = tmp.GetPixels();
+            Destroy(tmp);
+        }
+        finally
+        {
+            _loadingRaw.Remove(coord);
+        }
     }
 
     // -----------------------------------------------------------------------

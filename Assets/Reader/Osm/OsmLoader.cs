@@ -8,10 +8,15 @@ using OsmSharp.Streams;
 using UnityEngine;
 
 /// <summary>
-/// Loads individual .pbf tile files by chunk coordinate on a background thread.
+/// Loads individual .pbf tile files by chunk coordinate.
 /// Uses OsmSharp's PBFOsmStreamSource — requires protobuf-net v2.4.6 in Plugins.
 /// Tiles are named tile_X_Y.pbf and located in a configurable folder.
-/// Each chunk requests its own tile — nothing is loaded upfront.
+///
+/// Reads go through StreamingAssetsReader rather than System.IO.File
+/// directly — on Android, StreamingAssets lives inside the compressed APK
+/// (a jar:file://...!/assets/... path), which System.IO cannot read at all.
+/// This worked in the Editor (StreamingAssets is a real folder there) and
+/// silently produced zero tiles on-device — see StreamingAssetsReader.cs.
 /// </summary>
 public class OsmLoader
 {
@@ -24,8 +29,10 @@ public class OsmLoader
 
     /// <summary>
     /// Loads the .pbf tile for a given chunk coordinate asynchronously.
-    /// Returns an empty list if the tile file does not exist.
-    /// Safe to call from a background thread via Task.Run().
+    /// Returns an empty list if the tile file does not exist or fails to
+    /// read/parse. Safe to call from a background thread — the actual file
+    /// read hops onto the main thread internally (see StreamingAssetsReader);
+    /// parsing then runs on a background thread as before.
     /// </summary>
     public async Task<List<OsmGeo>> LoadTileAsync(
         Vector2Int chunkCoord,
@@ -33,12 +40,29 @@ public class OsmLoader
     {
         string path = GetTilePath(chunkCoord);
 
-        if (!File.Exists(path))
+        byte[] bytes;
+        try
+        {
+            bytes = await StreamingAssetsReader.ReadBytesAsync(path);
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"[OsmLoader] Failed to read tile {chunkCoord}: {e.Message}");
             return new List<OsmGeo>();
+        }
+
+        if (bytes == null || bytes.Length == 0)
+            return new List<OsmGeo>();
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
-            return await Task.Run(() => ReadPBF(path, cancellationToken), cancellationToken);
+            // Parsing is pure CPU work on an in-memory buffer (no file
+            // handle involved anymore), so it's still safe and worthwhile
+            // to run on a background thread — only the read itself needed
+            // the main-thread UnityWebRequest hop.
+            return await Task.Run(() => ParsePBF(bytes, cancellationToken), cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -46,51 +70,23 @@ public class OsmLoader
         }
         catch (Exception e)
         {
-            Debug.LogWarning($"[OsmLoader] Failed to read tile {chunkCoord}: {e.Message}");
+            Debug.LogWarning($"[OsmLoader] Failed to parse tile {chunkCoord}: {e.Message}");
             return new List<OsmGeo>();
         }
     }
-
-    /// <summary>
-    /// Synchronous version — use only when already on a background thread.
-    /// </summary>
-    public List<OsmGeo> LoadTile(
-        Vector2Int chunkCoord,
-        CancellationToken cancellationToken = default)
-    {
-        string path = GetTilePath(chunkCoord);
-
-        if (!File.Exists(path))
-            return new List<OsmGeo>();
-
-        try
-        {
-            return ReadPBF(path, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            return new List<OsmGeo>();
-        }
-        catch (Exception e)
-        {
-            Debug.LogWarning($"[OsmLoader] Failed to read tile {chunkCoord}: {e.Message}");
-            return new List<OsmGeo>();
-        }
-    }
-
-    /// <summary>
-    /// Editor-friendly synchronous load. Alias for LoadTile().
-    /// Use in editor tools where async/await is not available.
-    /// </summary>
-    public List<OsmGeo> LoadTileSync(Vector2Int chunkCoord)
-        => LoadTile(chunkCoord);
 
     /// <summary>
     /// Returns true if a tile file exists for the given chunk coordinate.
+    /// This now requires an actual async read attempt — System.IO.File.Exists
+    /// cannot see inside the APK on Android, so there's no cheap synchronous
+    /// existence check anymore. Prefer calling LoadTileAsync directly where
+    /// possible (it already treats "missing" and "empty" identically) rather
+    /// than checking existence first and then loading separately.
     /// </summary>
-    public bool TileExists(Vector2Int chunkCoord)
+    public async Task<bool> TileExistsAsync(Vector2Int chunkCoord)
     {
-        return File.Exists(GetTilePath(chunkCoord));
+        byte[] bytes = await StreamingAssetsReader.ReadBytesAsync(GetTilePath(chunkCoord));
+        return bytes != null && bytes.Length > 0;
     }
 
     /// <summary>
@@ -103,11 +99,11 @@ public class OsmLoader
 
     // --- Private ---
 
-    private static List<OsmGeo> ReadPBF(string path, CancellationToken token)
+    private static List<OsmGeo> ParsePBF(byte[] bytes, CancellationToken token)
     {
         var results = new List<OsmGeo>();
 
-        using (var stream = File.OpenRead(path))
+        using (var stream = new MemoryStream(bytes))
         {
             var source = new PBFOsmStreamSource(stream);
             foreach (OsmGeo element in source)

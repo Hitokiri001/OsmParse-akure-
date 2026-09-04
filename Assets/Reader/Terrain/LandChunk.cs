@@ -7,6 +7,13 @@ using UnityEngine;
 /// MeshCollider is only active within ColliderRadius chunks of the player.
 /// Chunks further away have their collider disabled — reduces PhysX cost
 /// from 112ms (49 active colliders) to near zero (only ~9 active at a time).
+///
+/// Splatmap texture assignment is fire-and-forget async (see ApplyMesh) —
+/// SplatmapLoader.GetSplatmapAsync now reads via StreamingAssetsReader
+/// (Android-safe; System.IO can't read StreamingAssets inside the APK), so
+/// it can't be a synchronous call anymore. Mesh/geometry still applies and
+/// the chunk still activates immediately regardless — only the texture
+/// fills in a moment later once the read completes.
 /// </summary>
 public class LandChunk
 {
@@ -65,16 +72,27 @@ public class LandChunk
         if (_colliderActive)
             _meshCollider.sharedMesh = _mesh;
 
-        // Assign splatmap
-        if (SplatmapLoader.Instance != null)
-        {
-            var coord = new Vector2Int(Bounds.ChunkX, Bounds.ChunkY);
-            var splat = SplatmapLoader.Instance.GetSplatmap(coord);
-            if (splat != null)
-                _matInstance.SetTexture("_Splatmap", splat);
-        }
-
         Root.SetActive(true);
+
+        // Fire-and-forget: the mesh above already applies and activates
+        // immediately regardless of how long the splatmap read takes. The
+        // per-frame upload budget in LandLoader.DrainUploads must not stall
+        // waiting on a texture read, so this deliberately doesn't await here.
+        if (SplatmapLoader.Instance != null)
+            _ = ApplySplatmapAsync();
+    }
+
+    private async System.Threading.Tasks.Task ApplySplatmapAsync()
+    {
+        var coord = new Vector2Int(Bounds.ChunkX, Bounds.ChunkY);
+        Texture2D splat = await SplatmapLoader.Instance.GetSplatmapAsync(coord);
+
+        // The chunk may have been unloaded (player moved away) while the
+        // read was in flight — Destroy() calls Object.Destroy(_matInstance),
+        // and Unity's overloaded null-check on a destroyed Object correctly
+        // evaluates this false without needing to explicitly null the field.
+        if (splat != null && _matInstance != null)
+            _matInstance.SetTexture("_Splatmap", splat);
     }
 
     /// <summary>
@@ -113,8 +131,25 @@ public class LandChunk
         return true;
     }
 
+    /// <summary>
+    /// Horizontal (XZ) distance only. Deliberately does NOT use
+    /// Vector3.Distance against the raw pos (which would include Y) — if the
+    /// player's Y ever deviates far from ~0 (e.g. falling with nothing to
+    /// catch them, or standing on tall terrain), a 3D distance calculation
+    /// can push EVERY chunk's apparent distance past UnloadRadius at once,
+    /// since a large vertical delta alone is enough regardless of how close
+    /// the player actually is on the map. That unloads every chunk
+    /// simultaneously, and any freshly-spawned chunk fails the identical
+    /// check on its very next Update() and unloads again — an unrecoverable
+    /// loop where falling causes the ground to vanish, guaranteeing there's
+    /// nothing left anywhere to land on.
+    /// </summary>
     public float DistanceTo(Vector3 pos)
-        => Vector3.Distance(new Vector3(Bounds.WorldCenter.x, 0f, Bounds.WorldCenter.y), pos);
+    {
+        float dx = Bounds.WorldCenter.x - pos.x;
+        float dz = Bounds.WorldCenter.y - pos.z; // WorldCenter.y holds world Z, not world Y
+        return Mathf.Sqrt(dx * dx + dz * dz);
+    }
 
     public void Destroy()
     {

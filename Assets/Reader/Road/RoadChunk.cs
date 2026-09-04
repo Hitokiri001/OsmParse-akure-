@@ -81,8 +81,19 @@ public class RoadChunk
         return true;
     }
 
+    /// <summary>
+    /// Horizontal (XZ) distance only — see LandChunk.DistanceTo for why this
+    /// deliberately excludes Y. Same bug, same fix: a full 3D distance here
+    /// meant a player falling far from Y=0 could push every road chunk's
+    /// apparent distance past UnloadRadius/CullDistance simultaneously,
+    /// unloading everything at once regardless of actual XZ proximity.
+    /// </summary>
     public float DistanceTo(Vector3 pos)
-        => Vector3.Distance(new Vector3(Bounds.WorldCenter.x, 0f, Bounds.WorldCenter.y), pos);
+    {
+        float dx = Bounds.WorldCenter.x - pos.x;
+        float dz = Bounds.WorldCenter.y - pos.z; // WorldCenter.y holds world Z, not world Y
+        return Mathf.Sqrt(dx * dx + dz * dz);
+    }
 
     public void Destroy()
     {
