@@ -90,6 +90,13 @@ public class SRTMHeightmap : MonoBehaviour
         return SampleGrid(_lod0, _lodSizes[0], worldX, worldZ);
     }
 
+    public int GetLODIndexForDistance(float distanceFromPlayer)
+    {
+        if (distanceFromPlayer > LOD2Distance) return 2;
+        if (distanceFromPlayer > LOD1Distance) return 1;
+        return 0;
+    }
+
     /// <summary>
     /// Samples a grid of elevation values for a chunk.
     /// Returns float[gridSize, gridSize] array of world Y values.

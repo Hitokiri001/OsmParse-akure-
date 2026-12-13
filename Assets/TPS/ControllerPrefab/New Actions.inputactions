@@ -1,5 +1,5 @@
 {
-    "version": 0,
+    "version": 1,
     "name": "New Actions",
     "maps": [
         {
@@ -22,7 +22,7 @@
                     "expectedControlType": "Vector2",
                     "processors": "",
                     "interactions": "",
-                    "initialStateCheck": false
+                    "initialStateCheck": true
                 },
                 {
                     "name": "Jump",

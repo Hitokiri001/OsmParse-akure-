@@ -69,12 +69,14 @@ public static class OsmParser
     private static ParsedWay BuildWay(Way way, Dictionary<long, ParsedNode> nodeIndex)
     {
         var points  = new List<Vector2>(way.Nodes.Length);
+        var nodeIds = new List<long>(way.Nodes.Length);
         var latLons = new List<Vector2d>(way.Nodes.Length);
 
         foreach (long nodeId in way.Nodes)
         {
             if (!nodeIndex.TryGetValue(nodeId, out ParsedNode node)) continue;
             points.Add(new Vector2(node.WorldPos.x, node.WorldPos.z));
+            nodeIds.Add(nodeId);
             latLons.Add(new Vector2d(node.Lat, node.Lon));
         }
 
@@ -98,6 +100,7 @@ public static class OsmParser
         {
             Id       = way.Id.Value,
             Points   = points,
+            NodeIds  = nodeIds,
             LatLons  = latLons,
             Tags     = FlattenTags(tags),
             WayType  = ClassifyWay(tags),

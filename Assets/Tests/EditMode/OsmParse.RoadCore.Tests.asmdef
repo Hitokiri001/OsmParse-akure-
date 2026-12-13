@@ -1,0 +1,21 @@
+{
+  "name": "OsmParse.RoadCore.Tests",
+  "rootNamespace": "OsmParse.RoadCore.Tests",
+  "references": [
+    "OsmParse.RoadCore"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "noEngineReferences": false
+}

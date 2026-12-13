@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -32,6 +33,10 @@ public class RoadLoader
     private          CancellationTokenSource           _cts         = new();
     private readonly List<Vector2Int>                  _keysBuffer  = new(64);
     private readonly Stopwatch                         _uploadTimer = new();
+    private readonly Dictionary<Vector2Int, int>       _requestIds = new();
+    private readonly Dictionary<Vector2Int, float>     _retryAfter = new();
+    private const float                                RetryDelaySeconds = 3f;
+    private int                                         _nextRequestId;
 
     public int ChunkCount   => _chunks.Count;
     public int PendingCount => _pending.Count;
@@ -46,11 +51,16 @@ public class RoadLoader
 
     public void Update(Vector3 playerPos)
     {
+        if (SRTMHeightmap.Instance == null || !SRTMHeightmap.Instance.IsLoaded)
+            return;
+
         DrainUploads();
 
         Vector2Int center = ChunkBounds.WorldToGrid(
             new Vector2(playerPos.x, playerPos.z), _chunkSize);
 
+        float maxDistance = Mathf.Min(_chunkSize * UnloadRadius, RoadChunk.CullDistance);
+        float maxDistanceSquared = maxDistance * maxDistance;
         int spawnsThisFrame = 0;
         for (int x = center.x - LoadRadius; x <= center.x + LoadRadius; x++)
         for (int y = center.y - LoadRadius; y <= center.y + LoadRadius; y++)
@@ -60,7 +70,18 @@ public class RoadLoader
             var coord = new Vector2Int(x, y);
             if (_chunks.ContainsKey(coord) || _pending.Contains(coord)) continue;
 
-            SpawnAsync(coord, playerPos);
+            ChunkBounds bounds = ChunkBounds.FromGrid(coord.x, coord.y, _chunkSize);
+            float dx = bounds.WorldCenter.x - playerPos.x;
+            float dz = bounds.WorldCenter.y - playerPos.z;
+            if (dx * dx + dz * dz > maxDistanceSquared) continue;
+
+            if (_retryAfter.TryGetValue(coord, out float retryAt))
+            {
+                if (Time.realtimeSinceStartup < retryAt) continue;
+                _retryAfter.Remove(coord);
+            }
+
+            SpawnAsync(coord, bounds, playerPos);
             spawnsThisFrame++;
         }
 
@@ -77,13 +98,18 @@ public class RoadLoader
 
             if (dist > _chunkSize * UnloadRadius || dist > RoadChunk.CullDistance)
             {
+                _pending.Remove(key);
+                _requestIds.Remove(key);
                 chunk.Destroy();
                 _chunks.Remove(key);
                 continue;
             }
 
-            if (chunk.State == ChunkState.Loaded && chunk.EvaluateLOD(dist))
-                RebuildAsync(key, chunk.Bounds, chunk.CurrentLOD);
+            int terrainLOD = LandChunk.GetLODForDistance(dist);
+            int heightLOD = SRTMHeightmap.Instance.GetLODIndexForDistance(dist);
+            if (chunk.State == ChunkState.Loaded &&
+                chunk.EvaluateLOD(dist, terrainLOD, heightLOD))
+                RebuildAsync(key, chunk.Bounds, chunk.CurrentLOD, dist, terrainLOD, heightLOD);
         }
     }
 
@@ -94,6 +120,8 @@ public class RoadLoader
         foreach (var c in _chunks.Values) c.Destroy();
         _chunks.Clear();
         _pending.Clear();
+        _requestIds.Clear();
+        _retryAfter.Clear();
         lock (_lock) _uploadQueue.Clear();
     }
 
@@ -101,51 +129,77 @@ public class RoadLoader
     // Private
     // -----------------------------------------------------------------------
 
-    private void SpawnAsync(Vector2Int coord, Vector3 playerPos)
+    private void SpawnAsync(Vector2Int coord, ChunkBounds bounds, Vector3 playerPos)
     {
-        _pending.Add(coord);
-
-        ChunkBounds bounds = ChunkBounds.FromGrid(coord.x, coord.y, _chunkSize);
-        float       dist   = Vector3.Distance(playerPos,
-                                 new Vector3(bounds.WorldCenter.x, 0f, bounds.WorldCenter.y));
-        int         lod    = RoadChunk.GetLODForDistance(dist);
-
         var chunk = new RoadChunk(bounds, _parent, _material);
+        float dist = chunk.DistanceTo(playerPos);
+        int lod = RoadChunk.GetLODForDistance(dist);
+        int terrainLOD = LandChunk.GetLODForDistance(dist);
+        int heightLOD = SRTMHeightmap.Instance.GetLODIndexForDistance(dist);
+
         _chunks[coord] = chunk;
         chunk.SetPending();
-
-        var token = _cts.Token;
-        Task.Run(async () =>
-        {
-            if (token.IsCancellationRequested) return;
-
-            // Get from shared cache — free if LandLoader already loaded this tile
-            TileData tile  = await TileCache.Instance.GetAsync(coord, _osmLoader);
-            var      roads = tile?.Roads ?? new System.Collections.Generic.List<ParsedWay>();
-            var      meshes = RoadMesher.Build(roads, bounds, lod);
-
-            lock (_lock)
-                _uploadQueue.Enqueue(new PendingUpload { Coord = coord, Roads = meshes, Lod = lod });
-        }, token);
+        QueueRoadBuild(coord, bounds, lod, dist, terrainLOD, heightLOD);
     }
 
-    private void RebuildAsync(Vector2Int coord, ChunkBounds bounds, int lod)
+    private void RebuildAsync(
+        Vector2Int coord, ChunkBounds bounds, int lod, float distanceFromPlayer,
+        int terrainLOD, int heightLOD)
     {
         if (!_chunks.TryGetValue(coord, out RoadChunk chunk)) return;
         chunk.SetPending();
+        QueueRoadBuild(coord, bounds, lod, distanceFromPlayer, terrainLOD, heightLOD);
+    }
+
+    private void QueueRoadBuild(
+        Vector2Int coord,
+        ChunkBounds bounds,
+        int lod,
+        float distanceFromPlayer,
+        int terrainLOD,
+        int heightLOD)
+    {
+        _pending.Add(coord);
+        int requestId = ++_nextRequestId;
+        _requestIds[coord] = requestId;
 
         var token = _cts.Token;
-        Task.Run(async () =>
+        _ = Task.Run(async () =>
         {
             if (token.IsCancellationRequested) return;
 
-            TileData tile   = await TileCache.Instance.GetAsync(coord, _osmLoader);
-            var      roads  = tile?.Roads ?? new System.Collections.Generic.List<ParsedWay>();
-            var      meshes = RoadMesher.Build(roads, bounds, lod);
+            var result = new PendingUpload
+            {
+                Coord = coord,
+                Lod = lod,
+                TerrainLOD = terrainLOD,
+                HeightLOD = heightLOD,
+                RequestId = requestId
+            };
+
+            try
+            {
+                // Get from shared cache — free if LandLoader already loaded this tile
+                TileData tile = await TileCache.Instance.GetAsync(coord, _osmLoader);
+                var roads = tile?.Roads ?? new List<ParsedWay>();
+                result.Roads = RoadMesher.Build(
+                    roads, bounds, lod, distanceFromPlayer, terrainLOD);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception e)
+            {
+                result.Error = e.ToString();
+            }
 
             lock (_lock)
-                _uploadQueue.Enqueue(new PendingUpload { Coord = coord, Roads = meshes, Lod = lod });
-        }, token);
+            {
+                if (!token.IsCancellationRequested)
+                    _uploadQueue.Enqueue(result);
+            }
+        });
     }
 
     private void DrainUploads()
@@ -161,12 +215,30 @@ public class RoadLoader
                 u = _uploadQueue.Dequeue();
             }
 
+            if (!_requestIds.TryGetValue(u.Coord, out int requestId) ||
+                requestId != u.RequestId)
+                continue;
+
             _pending.Remove(u.Coord);
+            _requestIds.Remove(u.Coord);
 
             if (!_chunks.TryGetValue(u.Coord, out RoadChunk chunk)) continue;
-            if (u.Roads == null || u.Roads.Count == 0) { chunk.SetEmpty(); continue; }
+            if (!string.IsNullOrEmpty(u.Error))
+            {
+                UnityEngine.Debug.LogError($"[RoadLoader] Failed to build road chunk {u.Coord}: {u.Error}");
+                chunk.Destroy();
+                _chunks.Remove(u.Coord);
+                _retryAfter[u.Coord] = Time.realtimeSinceStartup + RetryDelaySeconds;
+                continue;
+            }
 
-            chunk.ApplyRoads(u.Roads, u.Lod);
+            if (u.Roads == null || u.Roads.Count == 0)
+            {
+                chunk.SetEmpty(u.Lod, u.TerrainLOD, u.HeightLOD);
+                continue;
+            }
+
+            chunk.ApplyRoads(u.Roads, u.Lod, u.TerrainLOD, u.HeightLOD);
         }
     }
 
@@ -175,5 +247,9 @@ public class RoadLoader
         public Vector2Int         Coord;
         public List<RoadMeshData> Roads;
         public int                Lod;
+        public int                TerrainLOD;
+        public int                HeightLOD;
+        public int                RequestId;
+        public string             Error;
     }
 }

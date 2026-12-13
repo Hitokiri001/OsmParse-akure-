@@ -18,6 +18,7 @@ import osmium.io
 import os
 import math
 import time
+from road_tile_coverage import segment_tiles
 
 # -----------------------------------------------------------------------
 # CONFIGURATION — edit these before running
@@ -108,11 +109,21 @@ class WayAssigner(osmium.SimpleHandler):
             return
 
         touched_tiles = set()
+        world_points = []
         for nid in node_ids:
             if nid not in self.node_index:
+                world_points.append(None)
                 continue
             lat, lon = self.node_index[nid]
             touched_tiles.add((lon_to_chunk(lon), lat_to_chunk(lat)))
+            world_points.append((
+                (lon - ORIGIN_LON) * meters_per_degree_lon(ORIGIN_LAT),
+                (lat - ORIGIN_LAT) * meters_per_degree_lat()
+            ))
+
+        for a, b in zip(world_points, world_points[1:]):
+            if a is not None and b is not None:
+                touched_tiles.update(segment_tiles(a, b, CHUNK_SIZE))
 
         way_data = {
             "id":       w.id,

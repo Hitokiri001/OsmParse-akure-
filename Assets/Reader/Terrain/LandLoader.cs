@@ -92,8 +92,10 @@ public class LandLoader
 
             chunk.UpdateCollider(dist);
 
-            if (chunk.State == ChunkState.Loaded && chunk.EvaluateLOD(dist))
-                RebuildAsync(key, chunk.Bounds, chunk.CurrentLOD, dist);
+            int roadLOD = RoadChunk.GetLODForDistance(dist);
+            int heightLOD = SRTMHeightmap.Instance.GetLODIndexForDistance(dist);
+            if (chunk.State == ChunkState.Loaded && chunk.EvaluateLOD(dist, roadLOD, heightLOD))
+                RebuildAsync(key, chunk.Bounds, chunk.CurrentLOD, dist, roadLOD, heightLOD);
         }
     }
 
@@ -116,11 +118,12 @@ public class LandLoader
         _pending.Add(coord);
 
         ChunkBounds bounds = ChunkBounds.FromGrid(coord.x, coord.y, _chunkSize);
-        float       dist   = Vector3.Distance(playerPos,
-                                 new Vector3(bounds.WorldCenter.x, 0f, bounds.WorldCenter.y));
-        int         lod    = LandChunk.GetLODForDistance(dist);
-
         var chunk = new LandChunk(bounds, _parent, _material);
+        float       dist   = chunk.DistanceTo(playerPos);
+        int         lod    = LandChunk.GetLODForDistance(dist);
+        int         roadLOD = RoadChunk.GetLODForDistance(dist);
+        int         heightLOD = SRTMHeightmap.Instance.GetLODIndexForDistance(dist);
+
         _chunks[coord] = chunk;
         chunk.SetPending();
 
@@ -131,14 +134,19 @@ public class LandLoader
 
             // Get tile from shared cache — free if RoadLoader already loaded it
             TileData tile  = await TileCache.Instance.GetAsync(coord, _osmLoader);
-            MeshData data  = TerrainMesher.Build(bounds, lod, dist, tile?.Roads);
+            MeshData data  = TerrainMesher.Build(bounds, lod, dist, tile?.Roads, roadLOD);
 
             lock (_lock)
-                _uploadQueue.Enqueue(new PendingUpload { Coord = coord, Data = data, Lod = lod });
+                _uploadQueue.Enqueue(new PendingUpload
+                {
+                    Coord = coord, Data = data, Lod = lod,
+                    RoadLOD = roadLOD, HeightLOD = heightLOD
+                });
         }, token);
     }
 
-    private void RebuildAsync(Vector2Int coord, ChunkBounds bounds, int lod, float dist)
+    private void RebuildAsync(
+        Vector2Int coord, ChunkBounds bounds, int lod, float dist, int roadLOD, int heightLOD)
     {
         if (!_chunks.TryGetValue(coord, out LandChunk chunk)) return;
         chunk.SetPending();
@@ -149,10 +157,14 @@ public class LandLoader
             if (token.IsCancellationRequested) return;
 
             TileData tile = await TileCache.Instance.GetAsync(coord, _osmLoader);
-            MeshData data = TerrainMesher.Build(bounds, lod, dist, tile?.Roads);
+            MeshData data = TerrainMesher.Build(bounds, lod, dist, tile?.Roads, roadLOD);
 
             lock (_lock)
-                _uploadQueue.Enqueue(new PendingUpload { Coord = coord, Data = data, Lod = lod });
+                _uploadQueue.Enqueue(new PendingUpload
+                {
+                    Coord = coord, Data = data, Lod = lod,
+                    RoadLOD = roadLOD, HeightLOD = heightLOD
+                });
         }, token);
     }
 
@@ -172,10 +184,14 @@ public class LandLoader
             _pending.Remove(u.Coord);
 
             if (!_chunks.TryGetValue(u.Coord, out LandChunk chunk)) continue;
-            if (u.Data == null) { chunk.SetEmpty(); continue; }
+            if (u.Data == null)
+            {
+                chunk.SetEmpty(u.Lod, u.RoadLOD, u.HeightLOD);
+                continue;
+            }
 
             Mesh mesh = TerrainMesher.Upload(u.Data);
-            chunk.ApplyMesh(mesh, u.Lod);
+            chunk.ApplyMesh(mesh, u.Lod, u.RoadLOD, u.HeightLOD);
         }
     }
 
@@ -184,5 +200,7 @@ public class LandLoader
         public Vector2Int Coord;
         public MeshData   Data;
         public int        Lod;
+        public int        RoadLOD;
+        public int        HeightLOD;
     }
 }

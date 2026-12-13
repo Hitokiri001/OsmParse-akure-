@@ -207,6 +207,19 @@ public static class RoadMesher
         return results;
     }
 
+    public static List<RoadMeshData> Build(
+        List<ParsedWay> ways,
+        ChunkBounds     chunk,
+        int             lodLevel,
+        float           distanceFromPlayer,
+        int             terrainLOD)
+    {
+        var results = Build(ways, chunk, lodLevel);
+        results.AddRange(RoadJunctionMesher.Build(
+            ways, chunk, distanceFromPlayer, 1f));
+        return results;
+    }
+
     /// <summary>
     /// Uploads MeshData to a Unity Mesh. Must be called on the main thread.
     /// </summary>
@@ -483,7 +496,9 @@ public static class RoadMesher
 public class RoadMeshData
 {
     public long                       OsmId;
+    public long                       JunctionNodeId;
     public Dictionary<string, string> Tags;
     public MeshData                   MeshData;
     public List<Vector3>              Centerline;
+    public bool                       IsJunction;
 }

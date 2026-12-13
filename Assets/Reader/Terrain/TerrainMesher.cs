@@ -69,7 +69,8 @@ public static class TerrainMesher
         ChunkBounds     chunk,
         int             lodLevel,
         float           distanceFromPlayer,
-        List<ParsedWay> roads = null)
+        List<ParsedWay> roads = null,
+        int             roadLodLevel = 0)
     {
         if (SRTMHeightmap.Instance == null || !SRTMHeightmap.Instance.IsLoaded)
             return null;
@@ -78,7 +79,7 @@ public static class TerrainMesher
         float[,] elevations = SampleElevationGrid(chunk, gridSize, distanceFromPlayer);
 
         if (roads != null && roads.Count > 0)
-            ApplyRoadBlending(elevations, roads, chunk, gridSize, lodLevel,
+            ApplyRoadBlending(elevations, roads, chunk, gridSize, roadLodLevel,
                               RoadSurfaceOffset - Mathf.Max(0f, RoadBedClearance));
 
         return BuildMesh(chunk, elevations, gridSize);
@@ -169,7 +170,7 @@ public static class TerrainMesher
         List<ParsedWay> roads,
         ChunkBounds     chunk,
         int             gridSize,
-        int             lodLevel,
+        int             roadLodLevel,
         float           roadBedOffset)
     {
         // Pre-build road segment list — sample road elevation from SRTM at each endpoint
@@ -190,7 +191,7 @@ public static class TerrainMesher
 
             foreach (List<Vector2> rawSegment in clipped)
             {
-                List<Vector2> points = ApplyRoadLodStep(rawSegment, lodLevel);
+                List<Vector2> points = ApplyRoadLodStep(rawSegment, roadLodLevel);
                 if (points.Count < 2) continue;
 
                 for (int i = 0; i < points.Count - 1; i++)

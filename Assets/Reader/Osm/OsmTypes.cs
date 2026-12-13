@@ -17,6 +17,7 @@ public class ParsedWay
 {
     public long                       Id;
     public List<Vector2>              Points;  // World XZ positions
+    public List<long>                 NodeIds; // OSM node ids aligned with Points
     public List<Vector2d>             LatLons; // Geographic positions
     public Dictionary<string, string> Tags;
     public WayType                    WayType;

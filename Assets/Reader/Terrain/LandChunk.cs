@@ -21,6 +21,8 @@ public class LandChunk
     public GameObject  Root       { get; private set; }
     public ChunkState  State      { get; private set; }
     public int         CurrentLOD { get; private set; }
+    public int         CurrentRoadLOD { get; private set; } = -1;
+    public int         CurrentHeightLOD { get; private set; } = -1;
 
     public static float[] LODDistances    = { 800f, 2000f, 4000f };
     public static float   ColliderRadius  = 1200f; // only chunks within this distance get a collider
@@ -58,13 +60,15 @@ public class LandChunk
         Root.SetActive(false);
     }
 
-    public void ApplyMesh(Mesh mesh, int lodLevel)
+    public void ApplyMesh(Mesh mesh, int lodLevel, int roadLOD, int heightLOD)
     {
         if (_mesh != null) Object.Destroy(_mesh);
         _mesh            = mesh;
         _mesh.name       = $"Land_{Bounds.ChunkX}_{Bounds.ChunkY}_LOD{lodLevel}";
         _meshFilter.mesh = _mesh;
         CurrentLOD       = lodLevel;
+        CurrentRoadLOD  = roadLOD;
+        CurrentHeightLOD = heightLOD;
         State            = ChunkState.Loaded;
 
         // Only assign collider mesh when it is actually active
@@ -121,13 +125,26 @@ public class LandChunk
     }
 
     public void SetPending() => State = ChunkState.Pending;
-    public void SetEmpty()   { Root.SetActive(false); State = ChunkState.Loaded; }
+    public void SetEmpty(int lodLevel, int roadLOD, int heightLOD)
+    {
+        Root.SetActive(false);
+        CurrentLOD = lodLevel;
+        CurrentRoadLOD = roadLOD;
+        CurrentHeightLOD = heightLOD;
+        State = ChunkState.Loaded;
+    }
 
-    public bool EvaluateLOD(float dist)
+    public bool EvaluateLOD(float dist, int roadLOD, int heightLOD)
     {
         int target = GetLODForDistance(dist);
-        if (target == CurrentLOD) return false;
+        if (target == CurrentLOD &&
+            roadLOD == CurrentRoadLOD &&
+            heightLOD == CurrentHeightLOD)
+            return false;
+
         CurrentLOD = target;
+        CurrentRoadLOD = roadLOD;
+        CurrentHeightLOD = heightLOD;
         return true;
     }
 

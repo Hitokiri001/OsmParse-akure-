@@ -14,6 +14,8 @@ public class RoadChunk
     public GameObject  Root       { get; private set; }
     public ChunkState  State      { get; private set; }
     public int         CurrentLOD { get; private set; }
+    public int         CurrentTerrainLOD { get; private set; } = -1;
+    public int         CurrentHeightLOD { get; private set; } = -1;
 
     public static float[] LODDistances = { 600f, 1500f, 3000f };
     public static float   CullDistance = 4000f;
@@ -37,6 +39,11 @@ public class RoadChunk
 
     public void ApplyRoads(List<RoadMeshData> roads, int lodLevel)
     {
+        ApplyRoads(roads, lodLevel, -1, -1);
+    }
+
+    public void ApplyRoads(List<RoadMeshData> roads, int lodLevel, int terrainLOD, int heightLOD)
+    {
         ClearRoads();
 
         foreach (var road in roads)
@@ -46,7 +53,10 @@ public class RoadChunk
             Mesh mesh = RoadMesher.Upload(road.MeshData);
             if (mesh == null) continue;
 
-            var go = new GameObject($"Road_{road.OsmId}");
+            string objectName = road.IsJunction
+                ? $"Junction_{road.JunctionNodeId}"
+                : $"Road_{road.OsmId}";
+            var go = new GameObject(objectName);
             go.transform.SetParent(Root.transform, false);
 
             var mf             = go.AddComponent<MeshFilter>();
@@ -66,8 +76,10 @@ public class RoadChunk
             _meshes.Add(mesh);
         }
 
-        CurrentLOD = lodLevel;
-        State      = ChunkState.Loaded;
+        CurrentLOD       = lodLevel;
+        CurrentTerrainLOD = terrainLOD;
+        CurrentHeightLOD  = heightLOD;
+        State             = ChunkState.Loaded;
         Root.SetActive(_roadObjects.Count > 0);
     }
 
@@ -80,13 +92,34 @@ public class RoadChunk
     }
 
     public void SetPending() => State = ChunkState.Pending;
-    public void SetEmpty()   { Root.SetActive(false); State = ChunkState.Loaded; }
+    public void SetEmpty() => SetEmpty(CurrentLOD, CurrentTerrainLOD, CurrentHeightLOD);
+
+    public void SetEmpty(int lodLevel, int terrainLOD, int heightLOD)
+    {
+        ClearRoads();
+        Root.SetActive(false);
+        CurrentLOD        = lodLevel;
+        CurrentTerrainLOD = terrainLOD;
+        CurrentHeightLOD  = heightLOD;
+        State             = ChunkState.Loaded;
+    }
 
     public bool EvaluateLOD(float dist)
     {
+        return EvaluateLOD(dist, CurrentTerrainLOD, CurrentHeightLOD);
+    }
+
+    public bool EvaluateLOD(float dist, int terrainLOD, int heightLOD)
+    {
         int target = GetLODForDistance(dist);
-        if (target == CurrentLOD) return false;
+        if (target == CurrentLOD &&
+            terrainLOD == CurrentTerrainLOD &&
+            heightLOD == CurrentHeightLOD)
+            return false;
+
         CurrentLOD = target;
+        CurrentTerrainLOD = terrainLOD;
+        CurrentHeightLOD = heightLOD;
         return true;
     }
 
