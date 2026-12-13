@@ -239,10 +239,8 @@ public static class RoadMesher
 
     // --- Private ---
 
-    // How many meters of road = one full texture tile along the road.
-    // Set this to match your road texture's real-world scale.
-    // If your texture shows ~6m of road (one set of lane markings),
-    // set this to 6. Adjust until the dashes look the right length.
+    // Road Architect's square asphalt texture repeats every six metres in
+    // both directions, independently of the rendered road width.
     private const float RoadTextureTileLength = 6f;
 
     // Distinguishes a genuine way endpoint from a point Clipper synthesized
@@ -290,7 +288,9 @@ public static class RoadMesher
             lengths[i]  = cumulative;
         }
 
-        float halfSpan = Mathf.Max(halfWidth, 0.01f); // guards UV math against a degenerate width
+        float crossLeft = -halfWidth / RoadTextureTileLength;
+        float crossRight = halfWidth / RoadTextureTileLength;
+        float shoulderUV = ShoulderWidth / RoadTextureTileLength;
 
         for (int i = 0; i < n; i++)
         {
@@ -312,15 +312,15 @@ public static class RoadMesher
                 outerLeft.y  = SampleTerrainY(outerLeft.x,  outerLeft.z,  hasSRTM, roadLeft.y);
                 outerRight.y = SampleTerrainY(outerRight.x, outerRight.z, hasSRTM, roadRight.y);
 
-                verts.Add(outerLeft);  uvs.Add(CrossUV(t, -ShoulderWidth / halfSpan));
-                verts.Add(roadLeft);   uvs.Add(CrossUV(t, 0f));
-                verts.Add(roadRight);  uvs.Add(CrossUV(t, 1f));
-                verts.Add(outerRight); uvs.Add(CrossUV(t, 1f + ShoulderWidth / halfSpan));
+                verts.Add(outerLeft);  uvs.Add(CrossUV(t, crossLeft - shoulderUV));
+                verts.Add(roadLeft);   uvs.Add(CrossUV(t, crossLeft));
+                verts.Add(roadRight);  uvs.Add(CrossUV(t, crossRight));
+                verts.Add(outerRight); uvs.Add(CrossUV(t, crossRight + shoulderUV));
             }
             else
             {
-                verts.Add(roadLeft);  uvs.Add(CrossUV(t, 0f));
-                verts.Add(roadRight); uvs.Add(CrossUV(t, 1f));
+                verts.Add(roadLeft);  uvs.Add(CrossUV(t, crossLeft));
+                verts.Add(roadRight); uvs.Add(CrossUV(t, crossRight));
             }
         }
 
@@ -348,7 +348,7 @@ public static class RoadMesher
                 Vector3 fwd0   = GetForwardXZ(centerline, 0);
                 Vector3 right0 = new Vector3(fwd0.z, 0f, -fwd0.x).normalized;
                 AddEndCap(verts, uvs, tris, centerline[0], fwd0, right0,
-                          capAhead: false, halfWidth, halfSpan, t: 0f, hasSRTM);
+                          capAhead: false, halfWidth, t: 0f, hasSRTM);
             }
 
             if (capEnd)
@@ -358,7 +358,7 @@ public static class RoadMesher
                 Vector3 rightN = new Vector3(fwdN.z, 0f, -fwdN.x).normalized;
                 float   tLast  = lengths[last] / RoadTextureTileLength;
                 AddEndCap(verts, uvs, tris, centerline[last], fwdN, rightN,
-                          capAhead: true, halfWidth, halfSpan, t: tLast, hasSRTM);
+                          capAhead: true, halfWidth, t: tLast, hasSRTM);
             }
         }
 
@@ -386,7 +386,7 @@ public static class RoadMesher
     private static void AddEndCap(
         List<Vector3> verts, List<Vector2> uvs, List<int> tris,
         Vector3 centerPos, Vector3 fwd, Vector3 right, bool capAhead,
-        float halfWidth, float halfSpan, float t, bool hasSRTM)
+        float halfWidth, float t, bool hasSRTM)
     {
         Vector3 roadLeft   = centerPos - right * halfWidth;
         Vector3 roadRight  = centerPos + right * halfWidth;
@@ -400,11 +400,15 @@ public static class RoadMesher
         tip.y = SampleTerrainY(tip.x, tip.z, hasSRTM, centerPos.y);
 
         int baseIdx = verts.Count;
-        verts.Add(outerLeft);  uvs.Add(CrossUV(t, -ShoulderWidth / halfSpan));
-        verts.Add(roadLeft);   uvs.Add(CrossUV(t, 0f));
-        verts.Add(roadRight);  uvs.Add(CrossUV(t, 1f));
-        verts.Add(outerRight); uvs.Add(CrossUV(t, 1f + ShoulderWidth / halfSpan));
-        verts.Add(tip);        uvs.Add(CrossUV(capAhead ? t + 1f : t - 1f, 0.5f));
+        float crossLeft = -halfWidth / RoadTextureTileLength;
+        float crossRight = halfWidth / RoadTextureTileLength;
+        float shoulderUV = ShoulderWidth / RoadTextureTileLength;
+        verts.Add(outerLeft);  uvs.Add(CrossUV(t, crossLeft - shoulderUV));
+        verts.Add(roadLeft);   uvs.Add(CrossUV(t, crossLeft));
+        verts.Add(roadRight);  uvs.Add(CrossUV(t, crossRight));
+        verts.Add(outerRight); uvs.Add(CrossUV(t, crossRight + shoulderUV));
+        float tipT = t + (capAhead ? shoulderUV : -shoulderUV);
+        verts.Add(tip);        uvs.Add(CrossUV(tipT, 0f));
 
         int ol = baseIdx, rl = baseIdx + 1, rr = baseIdx + 2, orr = baseIdx + 3, tipIdx = baseIdx + 4;
 
@@ -429,10 +433,8 @@ public static class RoadMesher
     }
 
     /// <summary>
-    /// Maps (length-tiling coordinate, cross-road position) to a UV.
-    /// cross runs 0..1 across the road bed and extends below 0 / above 1
-    /// onto the shoulder. LengthwiseU controls which axis carries the
-    /// length-tiling coordinate — see the field's doc comment above.
+    /// Maps length and cross-road distances, both in six-metre texture tiles,
+    /// to a UV. LengthwiseU chooses which axis carries the length coordinate.
     /// </summary>
     private static Vector2 CrossUV(float t, float cross) =>
         LengthwiseU ? new Vector2(t, cross) : new Vector2(cross, t);
