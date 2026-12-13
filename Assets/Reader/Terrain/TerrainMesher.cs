@@ -19,12 +19,24 @@ using UnityEngine;
 /// </summary>
 public static class TerrainMesher
 {
-    private static readonly int[] LODGridSizes = { 65, 33, 17 };
+    // The closest terrain ring needs enough vertices to describe a road bed
+    // and its shoulders.  65 over a 1000m chunk is a 15.6m spacing, which
+    // lets a residential road fall entirely between two terrain rows.
+    // 129 keeps near-road terrain at 7.8m while preserving the cheaper
+    // distant LODs.
+    private static readonly int[] LODGridSizes = { 129, 65, 33 };
 
     // How far beyond road half-width the terrain blends back to natural height.
-    // Road Architect calls this "Heights match width". 4m works well for Nigerian
-    // roads — increase for wider roads like motorways.
+    // Road Architect calls this "Heights match width". WorldStreamer pushes
+    // the matching RoadMesher value at runtime.
     public static float ShoulderWidth = 4f;
+
+    // These are pushed from WorldStreamer along with RoadMesher's matching
+    // values.  The terrain road bed is kept a few centimetres below the road
+    // surface: close enough to eliminate trenches, far enough to prevent
+    // z-fighting on mobile GPUs.
+    public static float RoadSurfaceOffset = 0.1f;
+    public static float RoadBedClearance = 0.025f;
 
     // Road half-widths — must stay in sync with RoadMesher
     private static readonly Dictionary<string, float> HalfWidths
@@ -66,7 +78,8 @@ public static class TerrainMesher
         float[,] elevations = SampleElevationGrid(chunk, gridSize, distanceFromPlayer);
 
         if (roads != null && roads.Count > 0)
-            ApplyRoadBlending(elevations, roads, chunk, gridSize);
+            ApplyRoadBlending(elevations, roads, chunk, gridSize, lodLevel,
+                              RoadSurfaceOffset - Mathf.Max(0f, RoadBedClearance));
 
         return BuildMesh(chunk, elevations, gridSize);
     }
@@ -93,7 +106,14 @@ public static class TerrainMesher
         float[,] elevations = SampleElevationGrid(chunk, gridSize, distanceFromPlayer);
 
         if (roads != null && roads.Count > 0)
-            ApplyRoadBlending(elevations, roads, chunk, gridSize);
+        {
+            // The terrain is scaled after blending while RoadMesher.BuildScaled
+            // applies its surface offset after scale, so express the tiny bed
+            // offset in pre-scaled units here.
+            float preScaledBedOffset = (RoadSurfaceOffset - Mathf.Max(0f, RoadBedClearance)) /
+                                       Mathf.Max(scale, 0.0001f);
+            ApplyRoadBlending(elevations, roads, chunk, gridSize, lodLevel, preScaledBedOffset);
+        }
 
         // Only scale — SampleGrid returns 0-relative values so min terrain = Y=0 naturally
         for (int r = 0; r < gridSize; r++)
@@ -114,7 +134,7 @@ public static class TerrainMesher
 
         var mesh = new Mesh();
         // Only use UInt32 indices when actually needed (>65535 verts).
-        // Our largest LOD grid (65x65 = 4225 verts) never comes close, so
+        // Our largest LOD grid (129x129 = 16641 verts) never comes close, so
         // this always resolves to UInt16 — half the index buffer size, and
         // measurably cheaper on budget mobile GPUs (OpenGL ES / Mali /
         // PowerVR tiers) than forcing 32-bit unconditionally.
@@ -148,7 +168,9 @@ public static class TerrainMesher
         float[,]        elevations,
         List<ParsedWay> roads,
         ChunkBounds     chunk,
-        int             gridSize)
+        int             gridSize,
+        int             lodLevel,
+        float           roadBedOffset)
     {
         // Pre-build road segment list — sample road elevation from SRTM at each endpoint
         var segs = new List<RoadSeg>();
@@ -159,23 +181,37 @@ public static class TerrainMesher
 
             float hw = GetHalfWidth(road.Tags);
 
-            for (int i = 0; i < road.Points.Count - 1; i++)
+            // Build exactly the same clipped, LOD-reduced line used by
+            // RoadMesher.  Previously the road ribbon and terrain carve used
+            // different segments, so corners and distant LODs could disagree
+            // by several metres even when both sampled the same heightmap.
+            List<List<Vector2>> clipped = Clipper.ClipPolyline(road.Points, chunk);
+            if (clipped == null) continue;
+
+            foreach (List<Vector2> rawSegment in clipped)
             {
-                Vector2 a = road.Points[i];
-                Vector2 b = road.Points[i + 1];
+                List<Vector2> points = ApplyRoadLodStep(rawSegment, lodLevel);
+                if (points.Count < 2) continue;
 
-                // Sample road elevation at both endpoints directly from SRTM
-                // (same source as terrain, so units match perfectly)
-                float elevA = SRTMHeightmap.Instance.GetElevation(a.x, a.y);
-                float elevB = SRTMHeightmap.Instance.GetElevation(b.x, b.y);
-
-                segs.Add(new RoadSeg
+                for (int i = 0; i < points.Count - 1; i++)
                 {
-                    A = a, B = b,
-                    HalfWidth = hw,
-                    TotalWidth = hw + ShoulderWidth,
-                    ElevA = elevA, ElevB = elevB
-                });
+                    Vector2 a = points[i];
+                    Vector2 b = points[i + 1];
+
+                    // Match RoadMesher's road-surface elevation, then leave a
+                    // minute clearance beneath it.  The old code omitted the
+                    // road offset entirely, producing a permanent trench.
+                    float elevA = SRTMHeightmap.Instance.GetElevation(a.x, a.y) + roadBedOffset;
+                    float elevB = SRTMHeightmap.Instance.GetElevation(b.x, b.y) + roadBedOffset;
+
+                    segs.Add(new RoadSeg
+                    {
+                        A = a, B = b,
+                        HalfWidth = hw,
+                        TotalWidth = hw + Mathf.Max(0f, ShoulderWidth),
+                        ElevA = elevA, ElevB = elevB
+                    });
+                }
             }
         }
 
@@ -235,7 +271,8 @@ public static class TerrainMesher
                 {
                     // Zone 2 — shoulder: smooth lerp from road elevation back to SRTM
                     // t=0 at road edge, t=1 at shoulder outer edge
-                    float t = (bestDist - bestHalfW) / ShoulderWidth;
+                    float shoulder = Mathf.Max(ShoulderWidth, 0.0001f);
+                    float t = (bestDist - bestHalfW) / shoulder;
                     t = Mathf.Clamp01(t);
                     // Use smoothstep for a more natural S-curve transition
                     t = t * t * (3f - 2f * t);
@@ -272,6 +309,22 @@ public static class TerrainMesher
         return DefaultHalfWidth;
     }
 
+    // Mirrors RoadMesher.GetStep / ApplyStep.  Keeping this local avoids
+    // exposing RoadMesher internals while ensuring the two meshes follow the
+    // same centreline at every LOD.
+    private static List<Vector2> ApplyRoadLodStep(List<Vector2> points, int lodLevel)
+    {
+        int step = Mathf.Max(1, lodLevel + 1);
+        if (step <= 1) return points;
+
+        var result = new List<Vector2>();
+        for (int i = 0; i < points.Count; i += step)
+            result.Add(points[i]);
+        if (result[result.Count - 1] != points[points.Count - 1])
+            result.Add(points[points.Count - 1]);
+        return result;
+    }
+
     private struct RoadSeg
     {
         public Vector2 A, B;
@@ -285,9 +338,12 @@ public static class TerrainMesher
     {
         var elevations = new float[gridSize, gridSize];
 
-        // Get the heightmap LOD grid and its world coverage
+        // Use the same LOD0 source as RoadMesher.GetElevation.  Mesh LOD
+        // already reduces vertex density; switching the source height grid as
+        // well made road shoulders sample a different landscape and created
+        // floating/deep seams at distance.
         SRTMHeightmap.Instance.GetLODInfo(
-            distanceFromPlayer,
+            0f,
             out float[,] heightGrid,
             out int      lodSize,
             out float    gridWorldMinX,

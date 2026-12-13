@@ -3,7 +3,7 @@ using UnityEngine;
 /// <summary>
 /// Wires LandLoader (SRTM terrain) and RoadLoader (OSM roads) together.
 /// Terrain and roads are completely separate meshes.
-/// Roads sit 0.15m above terrain — no z-fighting.
+/// Roads sit RoadYOffset above terrain — no z-fighting.
 /// Chunk edges are gap-free via integer-snapped border vertices in TerrainMesher.
 ///
 /// REQUIRED SCENE COMPONENTS (same GameObject):
@@ -38,6 +38,25 @@ public class WorldStreamer : MonoBehaviour
     [Header("LOD — Roads")]
     public float[] RoadLODDistances = { 600f, 1500f, 3000f };
     public float   RoadCullDistance = 4000f;
+
+    [Header("Road Geometry")]
+    [Tooltip("Metres the road ribbon sits above terrain — prevents z-fighting. " +
+             "Tune alongside RoadShoulderWidth: a bigger offset needs a wider " +
+             "shoulder to still look grounded instead of floating.")]
+    public float RoadYOffset = 0.08f;
+
+    [Tooltip("Width in metres of the sloped shoulder wing that carves down to " +
+             "real terrain height at each road edge. 0 disables it (flat ribbon).")]
+    public float RoadShoulderWidth = 8f;
+
+    [Tooltip("Small vertical gap between the road mesh and terrain road bed. " +
+             "Keeps the surfaces from flickering without making a trench.")]
+    [Range(0f, 0.1f)] public float RoadTerrainClearance = 0.025f;
+
+    [Tooltip("UV orientation for road textures. True tiles length along U — " +
+             "flip if lane markings render running across the road instead of " +
+             "along it.")]
+    public bool RoadUVLengthwise = true;
 
     [Header("Materials")]
     [Tooltip("Terrain — URP Shader Graph with _Splatmap property")]
@@ -88,6 +107,15 @@ public class WorldStreamer : MonoBehaviour
         RoadChunk.CullDistance = RoadCullDistance;
 
         LandLOD.Configure(LandLODDistances);
+
+        // Road mesh geometry/material tunables — pushed to RoadMesher's
+        // static fields so they're Inspector-editable without a recompile.
+        RoadMesher.RoadYOffset   = RoadYOffset;
+        RoadMesher.ShoulderWidth = RoadShoulderWidth;
+        RoadMesher.LengthwiseU   = RoadUVLengthwise;
+        TerrainMesher.ShoulderWidth     = RoadShoulderWidth;
+        TerrainMesher.RoadSurfaceOffset = RoadYOffset;
+        TerrainMesher.RoadBedClearance  = RoadTerrainClearance;
 
         _landRoot = new GameObject("LandChunks").transform;
         _landRoot.SetParent(transform);

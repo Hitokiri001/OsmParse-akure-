@@ -3,7 +3,9 @@ using UnityEngine;
 
 /// <summary>
 /// A single road chunk. One parent GameObject with one child per road way.
-/// Each child has a road ribbon mesh from RoadMesher.
+/// Each child has a road ribbon mesh from RoadMesher, a MeshRenderer, and
+/// a MeshCollider so the player/vehicles can physically stand on the road
+/// surface (and its shoulder slope) rather than only the terrain beneath it.
 /// Sits above terrain by RoadYOffset so no z-fighting.
 /// </summary>
 public class RoadChunk
@@ -16,7 +18,7 @@ public class RoadChunk
     public static float[] LODDistances = { 600f, 1500f, 3000f };
     public static float   CullDistance = 4000f;
 
-    private Material        _material;
+    private Material         _material;
     private List<GameObject> _roadObjects = new List<GameObject>();
     private List<Mesh>       _meshes      = new List<Mesh>();
 
@@ -52,6 +54,13 @@ public class RoadChunk
             mf.sharedMesh      = mesh;
             mr.sharedMaterial  = _material;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            // Non-convex MeshCollider — fine for static road geometry (no
+            // rigidbody requirement). Gives the player/CharacterController
+            // real collision with the road ribbon and its shoulder slope,
+            // rather than only the terrain surface beneath it.
+            var mc        = go.AddComponent<MeshCollider>();
+            mc.sharedMesh = mesh;
 
             _roadObjects.Add(go);
             _meshes.Add(mesh);
