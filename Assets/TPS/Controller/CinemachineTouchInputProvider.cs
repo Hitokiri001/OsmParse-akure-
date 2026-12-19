@@ -40,12 +40,15 @@ public class CinemachineTouchInputProvider : MonoBehaviour, AxisState.IInputAxis
     {
         if (InputReader == null) return 0f;
  
-        Vector2 look = InputReader.LookInput;
+        return MapLookAxis(InputReader.LookInput, axis, InvertY);
+    }
  
+    public static float MapLookAxis(Vector2 look, int axis, bool invertY)
+    {
         switch (axis)
         {
-            case 0:  return look.x;                    // X Axis — horizontal orbit
-            case 1:  return InvertY ? -look.y : look.y; // Y Axis — FreeLook rig blend
+            case 0:  return look.x;                     // X Axis — horizontal orbit
+            case 1:  return invertY ? -look.y : look.y;  // Y Axis — FreeLook rig blend
             default: return 0f;
         }
     }

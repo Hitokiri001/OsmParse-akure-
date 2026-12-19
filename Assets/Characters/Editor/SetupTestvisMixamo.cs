@@ -117,6 +117,10 @@ public static class SetupTestvisMixamo
         controller.AddParameter("Jump", AnimatorControllerParameterType.Trigger);
 
         AnimatorStateMachine machine = controller.layers[0].stateMachine;
+        AnimatorControllerLayer[] layers = controller.layers;
+        layers[0].defaultWeight = 1f;
+        controller.layers = layers;
+
         AnimatorState idle = machine.AddState("Idle");
         AnimatorState walk = machine.AddState("Walk");
         AnimatorState run = machine.AddState("Run");

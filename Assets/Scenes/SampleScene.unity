@@ -1358,22 +1358,22 @@ PrefabInstance:
     - target: {fileID: 332359762834338320, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_SizeDelta.x
-      value: 190
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 332359762834338320, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_SizeDelta.y
-      value: 190
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 332359762834338320, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -500
+      value: -700
       objectReference: {fileID: 0}
     - target: {fileID: 332359762834338320, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: -200
+      value: -150
       objectReference: {fileID: 0}
     - target: {fileID: 468387606302301014, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1383,7 +1383,7 @@ PrefabInstance:
     - target: {fileID: 592458509352729882, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 600
+      value: 700
       objectReference: {fileID: 0}
     - target: {fileID: 1107375464854086430, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1518,7 +1518,7 @@ PrefabInstance:
     - target: {fileID: 2593505270067277292, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: 250
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 4246029953687415003, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1548,22 +1548,22 @@ PrefabInstance:
     - target: {fileID: 6825172596367358623, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_SizeDelta.x
-      value: 200
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 6825172596367358623, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_SizeDelta.y
-      value: 200
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 6825172596367358623, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -500
+      value: -700
       objectReference: {fileID: 0}
     - target: {fileID: 6825172596367358623, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: -200
+      value: -150
       objectReference: {fileID: 0}
     - target: {fileID: 6995833719418480517, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1573,7 +1573,7 @@ PrefabInstance:
     - target: {fileID: 7564192515999430245, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 600
+      value: 700
       objectReference: {fileID: 0}
     - target: {fileID: 7564192515999430245, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1582,8 +1582,13 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8482405849770105416, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
+      propertyPath: m_AnchoredPosition.x
+      value: 700
+      objectReference: {fileID: 0}
+    - target: {fileID: 8482405849770105416, guid: aeed0b3a573943148bcbea5b087f3e77,
+        type: 3}
       propertyPath: m_AnchoredPosition.y
-      value: 250
+      value: 300
       objectReference: {fileID: 0}
     - target: {fileID: 8532128786326380644, guid: aeed0b3a573943148bcbea5b087f3e77,
         type: 3}
@@ -1743,7 +1748,7 @@ MonoBehaviour:
     m_DecelTime: 0.1
     m_InputAxisName: Mouse X
     m_InputAxisValue: 0
-    m_InvertInput: 1
+    m_InvertInput: 0
     m_MinValue: -180
     m_MaxValue: 180
     m_Wrap: 1
@@ -1858,7 +1863,7 @@ MonoBehaviour:
   VegetationLoader: {fileID: 692720681}
   ScreenColor: {r: 0, g: 0, b: 0, a: 1}
   FadeDuration: 0.4
-  MaxWaitSeconds: 30
+  MaxWaitSeconds: 20
 --- !u!114 &1919928918
 MonoBehaviour:
   m_ObjectHideFlags: 0
