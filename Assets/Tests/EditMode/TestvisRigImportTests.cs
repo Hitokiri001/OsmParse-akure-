@@ -17,6 +17,7 @@ public class TestvisRigImportTests
     const string AnimationFolder = "Assets/Characters/Animations/Testvis";
     const string ControllerPath = "Assets/Characters/Animations/TestvisMovement.controller";
     const string ScenePath = "Assets/Scenes/SampleScene.unity";
+    const string FreeLookPrefabPath = "Assets/TPS/ControllerPrefab/FreeLook Camera.prefab";
 
     [Test]
     public void TestvisModelAndAnimationClipsImportAsHumanoid()
@@ -123,6 +124,16 @@ public class TestvisRigImportTests
     [Test]
     public void ActiveSceneUsesTheTestvisControllerAndNonInvertedCameraOrbit()
     {
+        Type freeLookType = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(assembly => assembly.GetType("Cinemachine.CinemachineFreeLook"))
+            .First(type => type != null);
+
+        GameObject cameraPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(FreeLookPrefabPath);
+        Assert.IsNotNull(cameraPrefab, "The reusable FreeLook Camera prefab is missing.");
+        Component prefabFreeLook = cameraPrefab.GetComponent(freeLookType);
+        Assert.IsNotNull(prefabFreeLook, "The FreeLook Camera prefab has no FreeLook component.");
+        AssertFreeLookXInputNotInverted(prefabFreeLook, "FreeLook Camera prefab");
+
         Scene scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Additive);
         try
         {
@@ -145,23 +156,26 @@ public class TestvisRigImportTests
             Assert.Less(Quaternion.Angle(visual.localRotation, Quaternion.identity), 0.01f,
                 "The active visual prefab has an unexpected rotation.");
 
-            Type freeLookType = AppDomain.CurrentDomain.GetAssemblies()
-                .Select(assembly => assembly.GetType("Cinemachine.CinemachineFreeLook"))
-                .First(type => type != null);
             Component freeLook = scene.GetRootGameObjects()
                 .SelectMany(root => root.GetComponentsInChildren(freeLookType, true))
                 .Cast<Component>()
                 .First(camera => camera.gameObject.name == "FreeLook Camera");
-            object xAxis = freeLookType.GetField("m_XAxis").GetValue(freeLook);
-            bool invertInput = (bool)xAxis.GetType()
-                .GetField("m_InvertInput").GetValue(xAxis);
-            Assert.IsFalse(invertInput,
-                "Rightward touch look input must orbit the active camera to the right.");
+            AssertFreeLookXInputNotInverted(freeLook, "Active scene FreeLook Camera");
         }
         finally
         {
             EditorSceneManager.CloseScene(scene, true);
         }
+    }
+
+    static void AssertFreeLookXInputNotInverted(Component freeLook, string description)
+    {
+        Type freeLookType = freeLook.GetType();
+        object xAxis = freeLookType.GetField("m_XAxis").GetValue(freeLook);
+        bool invertInput = (bool)xAxis.GetType()
+            .GetField("m_InvertInput").GetValue(xAxis);
+        Assert.IsFalse(invertInput,
+            $"{description} must not invert rightward touch look input.");
     }
 
     [Test]
