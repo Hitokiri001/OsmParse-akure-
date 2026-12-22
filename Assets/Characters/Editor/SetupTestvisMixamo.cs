@@ -12,20 +12,33 @@ using UnityEngine.SceneManagement;
 /// </summary>
 public static class SetupTestvisMixamo
 {
-    const string ModelPath = "Assets/Characters/Testvis/Testvis.fbx";
+    const string ModelGuid = "1a218524896842cdca7701113e998091";
     const string AnimationFolder = "Assets/Characters/Animations/Testvis";
     const string ControllerPath = "Assets/Characters/Animations/TestvisMovement.controller";
     const string NpcPrefabPath = "Assets/Characters/Testvis/TestvisNpc.prefab";
     const string ScenePath = "Assets/Scenes/SampleScene.unity";
 
+    [MenuItem("Tools/Characters/Configure Testvis Animation Imports")]
+    public static void ConfigureAnimationImports()
+    {
+        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        string modelPath = ResolvePlayerModelPath();
+        Avatar avatar = LoadPlayerAvatar(modelPath);
+        ConfigureAnimations(avatar);
+        CreateController();
+        AssetDatabase.SaveAssets();
+        Debug.Log($"Testvis animation clips now use the player Avatar from {modelPath}.");
+    }
+
     [MenuItem("Tools/Characters/Setup Testvis Player and NPCs")]
     public static void Configure()
     {
         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-        Avatar avatar = ConfigurePlayerModel();
+        string modelPath = ResolvePlayerModelPath();
+        Avatar avatar = LoadPlayerAvatar(modelPath);
         ConfigureAnimations(avatar);
 
-        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
         if (model == null)
             throw new InvalidOperationException("Testvis.fbx could not be loaded.");
 
@@ -37,115 +50,179 @@ public static class SetupTestvisMixamo
         Debug.Log("Testvis player, NPC prefab, and Mixamo animation controller are ready.");
     }
 
-    static Avatar ConfigurePlayerModel()
+    static string ResolvePlayerModelPath()
     {
-        ModelImporter importer = AssetImporter.GetAtPath(ModelPath) as ModelImporter;
+        string modelPath = AssetDatabase.GUIDToAssetPath(ModelGuid);
+        if (string.IsNullOrEmpty(modelPath))
+            throw new InvalidOperationException(
+                $"Player model GUID {ModelGuid} was not found. The model's .meta GUID must remain stable.");
+
+        ModelImporter importer = AssetImporter.GetAtPath(modelPath) as ModelImporter;
         if (importer == null)
-            throw new InvalidOperationException("Testvis model importer is unavailable.");
+            throw new InvalidOperationException(
+                $"Player model importer is unavailable at {modelPath}; its import settings were not changed.");
+        if (importer.animationType != ModelImporterAnimationType.Human)
+            throw new InvalidOperationException(
+                $"Player model at {modelPath} is not imported as Humanoid; its import settings were not changed.");
 
-        importer.animationType = ModelImporterAnimationType.Human;
-        importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
-        importer.optimizeGameObjects = false;
-        importer.importAnimation = false;
-        importer.SaveAndReimport();
+        return modelPath;
+    }
 
-        Avatar avatar = AssetDatabase.LoadAllAssetsAtPath(ModelPath).OfType<Avatar>().FirstOrDefault();
-        if (avatar == null || !avatar.isHuman)
-            throw new InvalidOperationException("Unity could not create a Humanoid avatar for Testvis.");
-        return avatar;
+    static Avatar LoadPlayerAvatar(string modelPath)
+    {
+        Avatar[] avatars = AssetDatabase.LoadAllAssetsAtPath(modelPath)
+            .OfType<Avatar>()
+            .Where(avatar => avatar != null && avatar.isValid && avatar.isHuman)
+            .ToArray();
+        if (avatars.Length != 1)
+            throw new InvalidOperationException(
+                $"Expected exactly one valid Humanoid Avatar in {modelPath}, found {avatars.Length}. " +
+                "Animation import settings were not changed.");
+
+        if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                avatars[0], out string avatarGuid, out long avatarLocalId) ||
+            !string.Equals(avatarGuid, ModelGuid, StringComparison.OrdinalIgnoreCase) ||
+            avatarLocalId <= 0)
+        {
+            throw new InvalidOperationException(
+                $"The Humanoid Avatar loaded from {modelPath} is not a valid Avatar subasset of model GUID " +
+                $"{ModelGuid}. Animation import settings were not changed.");
+        }
+
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
+        Animator[] animators = model != null
+            ? model.GetComponentsInChildren<Animator>(true)
+                .Where(animator => animator.avatar != null && animator.avatar.isValid && animator.avatar.isHuman)
+                .ToArray()
+            : Array.Empty<Animator>();
+        if (animators.Length != 1 || animators[0].avatar != avatars[0])
+            throw new InvalidOperationException(
+                $"The imported model at {modelPath} does not expose exactly one Animator using its Humanoid " +
+                "Avatar subasset. Animation import settings were not changed.");
+
+        return avatars[0];
     }
 
     static void ConfigureAnimations(Avatar avatar)
     {
-        ConfigureAnimation("Testvis@Idle.fbx", avatar, loop: true);
-        ConfigureAnimation("Testvis@Standard Walk.fbx", avatar, loop: true);
-        ConfigureAnimation("Testvis@Fast Run.fbx", avatar, loop: true);
-        ConfigureAnimation("Testvis@Jumping Up.fbx", avatar, loop: false);
+        string[] animationPaths = new[]
+        {
+            "Testvis@Idle.fbx",
+            "Testvis@Standard Walk.fbx",
+            "Testvis@Fast Run.fbx",
+            "Testvis@Jumping Up.fbx"
+        }.Select(fileName => $"{AnimationFolder}/{fileName}").ToArray();
+
+        foreach (string path in animationPaths)
+        {
+            if (!(AssetImporter.GetAtPath(path) is ModelImporter))
+                throw new InvalidOperationException($"Animation importer missing: {path}");
+        }
+
+        foreach (string path in animationPaths)
+        {
+            ModelImporter importer = AssetImporter.GetAtPath(path) as ModelImporter;
+            if (importer == null)
+                throw new InvalidOperationException($"Animation importer disappeared: {path}");
+            ConfigureAnimation(path, importer, avatar);
+        }
     }
 
-    static void ConfigureAnimation(string fileName, Avatar avatar, bool loop)
+    static void ConfigureAnimation(string path, ModelImporter importer, Avatar avatar)
     {
-        string path = $"{AnimationFolder}/{fileName}";
-        ModelImporter importer = AssetImporter.GetAtPath(path) as ModelImporter;
-        if (importer == null)
-            throw new InvalidOperationException($"Animation importer missing: {path}");
-
-        importer.animationType = ModelImporterAnimationType.Human;
-        // These Mixamo animation FBXs have the same Humanoid bone mapping but
-        // a different scene-root name from Testvis (Armature vs the clip
-        // export root). Copying the player's Avatar therefore produces a
-        // hierarchy-mismatch import error. Create a Humanoid avatar from each
-        // animation file; Unity retargets Humanoid clips at runtime.
-        importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
-        importer.sourceAvatar = null;
-        importer.optimizeGameObjects = false;
-        importer.importAnimation = true;
-        // Unity only populates defaultClipAnimations after the FBX has been
-        // imported with animation enabled.  Reimport first, then retrieve a
-        // fresh importer before editing loop/root-motion settings.
-        importer.SaveAndReimport();
-
-        importer = AssetImporter.GetAtPath(path) as ModelImporter;
-        if (importer == null)
-            throw new InvalidOperationException($"Animation importer disappeared: {path}");
-        // Once Unity has written a clip profile to the .meta file,
-        // defaultClipAnimations may be empty while clipAnimations contains
-        // the actual imported Mixamo take. Prefer that persisted profile.
-        ModelImporterClipAnimation[] clips = importer.clipAnimations;
-        if (clips == null || clips.Length == 0)
-            clips = importer.defaultClipAnimations;
-        if (clips == null || clips.Length == 0)
-            throw new InvalidOperationException($"No animation clip found in {path}");
-        foreach (ModelImporterClipAnimation clip in clips)
+        bool changed = false;
+        if (importer.animationType != ModelImporterAnimationType.Human)
         {
-            clip.loopTime = loop;
-            clip.loopPose = loop;
-            clip.lockRootRotation = true;
-            clip.lockRootHeightY = true;
-            clip.lockRootPositionXZ = true;
+            importer.animationType = ModelImporterAnimationType.Human;
+            changed = true;
         }
-        importer.clipAnimations = clips;
-        importer.SaveAndReimport();
+        if (importer.avatarSetup != ModelImporterAvatarSetup.CopyFromOther)
+        {
+            importer.avatarSetup = ModelImporterAvatarSetup.CopyFromOther;
+            changed = true;
+        }
+        if (importer.sourceAvatar != avatar)
+        {
+            importer.sourceAvatar = avatar;
+            changed = true;
+        }
+        if (!importer.importAnimation)
+        {
+            importer.importAnimation = true;
+            changed = true;
+        }
+
+        if (changed)
+            importer.SaveAndReimport();
     }
 
     static AnimatorController CreateController()
     {
-        AssetDatabase.DeleteAsset(ControllerPath);
-        AnimatorController controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
-        controller.AddParameter("Speed", AnimatorControllerParameterType.Float);
-        controller.AddParameter("Grounded", AnimatorControllerParameterType.Bool);
-        controller.AddParameter("Jump", AnimatorControllerParameterType.Trigger);
-
+        AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+        bool createTransitions = controller == null;
+        if (createTransitions)
+            controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
+        EnsureParameter(controller, "Speed", AnimatorControllerParameterType.Float);
+        EnsureParameter(controller, "Grounded", AnimatorControllerParameterType.Bool);
+        EnsureParameter(controller, "Jump", AnimatorControllerParameterType.Trigger);
         AnimatorStateMachine machine = controller.layers[0].stateMachine;
-        AnimatorControllerLayer[] layers = controller.layers;
-        layers[0].defaultWeight = 1f;
-        controller.layers = layers;
-
-        AnimatorState idle = machine.AddState("Idle");
-        AnimatorState walk = machine.AddState("Walk");
-        AnimatorState run = machine.AddState("Run");
-        AnimatorState jump = machine.AddState("Jump");
+        AnimatorState idle = GetOrCreateState(machine, "Idle");
+        AnimatorState walk = GetOrCreateState(machine, "Walk");
+        AnimatorState run = GetOrCreateState(machine, "Run");
+        AnimatorState jump = GetOrCreateState(machine, "Jump");
         idle.motion = GetClip("Testvis@Idle.fbx");
         walk.motion = GetClip("Testvis@Standard Walk.fbx");
         run.motion = GetClip("Testvis@Fast Run.fbx");
         jump.motion = GetClip("Testvis@Jumping Up.fbx");
-        machine.defaultState = idle;
 
-        AddTransition(idle, walk, AnimatorConditionMode.Greater, 0.05f, "Speed");
-        AddTransition(walk, idle, AnimatorConditionMode.Less, 0.05f, "Speed");
-        AddTransition(walk, run, AnimatorConditionMode.Greater, 1.5f, "Speed");
-        AddTransition(run, walk, AnimatorConditionMode.Less, 1.5f, "Speed");
+        if (machine.defaultState == null)
+            machine.defaultState = idle;
+        if (createTransitions)
+        {
+            AnimatorControllerLayer[] layers = controller.layers;
+            layers[0].defaultWeight = 1f;
+            controller.layers = layers;
 
-        AnimatorStateTransition toJump = machine.AddAnyStateTransition(jump);
-        toJump.hasExitTime = false;
-        toJump.duration = 0.05f;
-        toJump.AddCondition(AnimatorConditionMode.If, 0f, "Jump");
+            AddTransition(idle, walk, AnimatorConditionMode.Greater, 0.05f, "Speed");
+            AddTransition(walk, idle, AnimatorConditionMode.Less, 0.05f, "Speed");
+            AddTransition(walk, run, AnimatorConditionMode.Greater, 1.5f, "Speed");
+            AddTransition(run, walk, AnimatorConditionMode.Less, 1.5f, "Speed");
 
-        AnimatorStateTransition land = jump.AddTransition(idle);
-        land.hasExitTime = true;
-        land.exitTime = 0.92f;
-        land.duration = 0.08f;
+            AnimatorStateTransition toJump = machine.AddAnyStateTransition(jump);
+            toJump.hasExitTime = false;
+            toJump.duration = 0.05f;
+            toJump.AddCondition(AnimatorConditionMode.If, 0f, "Jump");
+
+            AnimatorStateTransition land = jump.AddTransition(idle);
+            land.hasExitTime = true;
+            land.exitTime = 0.92f;
+            land.duration = 0.08f;
+        }
         return controller;
+    }
+
+    static AnimatorState GetOrCreateState(AnimatorStateMachine machine, string stateName)
+    {
+        AnimatorState state = machine.states
+            .Select(child => child.state)
+            .FirstOrDefault(candidate => candidate.name == stateName);
+        return state != null ? state : machine.AddState(stateName);
+    }
+
+    static void EnsureParameter(
+        AnimatorController controller, string parameterName, AnimatorControllerParameterType parameterType)
+    {
+        AnimatorControllerParameter parameter = controller.parameters
+            .FirstOrDefault(candidate => candidate.name == parameterName);
+        if (parameter == null)
+        {
+            controller.AddParameter(parameterName, parameterType);
+            return;
+        }
+        if (parameter.type != parameterType)
+            throw new InvalidOperationException(
+                $"Animator parameter {parameterName} in {ControllerPath} has type {parameter.type}, " +
+                $"expected {parameterType}; the existing controller was not replaced.");
     }
 
     static AnimationClip GetClip(string fileName)
@@ -203,6 +280,7 @@ public static class SetupTestvisMixamo
 
         DestroyChild(player.transform, "PlayerHumanoid");
         DestroyChild(player.transform, "TestvisVisual");
+        DestroyChild(player.transform, "Testvis");
         UnityEngine.Object.DestroyImmediate(player.GetComponent<MeshRenderer>());
         UnityEngine.Object.DestroyImmediate(player.GetComponent<MeshFilter>());
 

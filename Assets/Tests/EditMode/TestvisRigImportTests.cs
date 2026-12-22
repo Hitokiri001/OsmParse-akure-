@@ -13,8 +13,8 @@ using UnityEngine.EventSystems;
 
 public class TestvisRigImportTests
 {
+    const string ModelGuid = "1a218524896842cdca7701113e998091";
     const string ModelPath = "Assets/Characters/Testvis/Testvis.fbx";
-    const string ActiveModelPath = "Assets/Characters/Testvis.fbx";
     const string AnimationFolder = "Assets/Characters/Animations/Testvis";
     const string ControllerPath = "Assets/Characters/Animations/TestvisMovement.controller";
     const string ScenePath = "Assets/Scenes/SampleScene.unity";
@@ -23,6 +23,8 @@ public class TestvisRigImportTests
     [Test]
     public void TestvisModelAndAnimationClipsImportAsHumanoid()
     {
+        Assert.AreEqual(ModelPath, AssetDatabase.GUIDToAssetPath(ModelGuid),
+            "The player model GUID no longer resolves to the configured model path.");
         ModelImporter modelImporter = AssetImporter.GetAtPath(ModelPath) as ModelImporter;
         Assert.IsNotNull(modelImporter, "Testvis model importer is missing.");
         Assert.AreEqual(ModelImporterAnimationType.Human, modelImporter.animationType);
@@ -33,6 +35,11 @@ public class TestvisRigImportTests
         Assert.IsNotNull(modelAvatar, "Testvis model Avatar is missing.");
         Assert.IsTrue(modelAvatar.isValid, "Testvis model Avatar is invalid.");
         Assert.IsTrue(modelAvatar.isHuman, "Testvis model Avatar is not Humanoid.");
+        Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                modelAvatar, out string avatarGuid, out long avatarLocalId),
+            "The player Avatar is not a persistent model subasset.");
+        Assert.AreEqual(ModelGuid, avatarGuid, "The Avatar subasset belongs to a different model.");
+        Assert.Greater(avatarLocalId, 0, "The player Avatar subasset has no local file identifier.");
         GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
         Assert.IsNotNull(model, "Testvis model prefab is missing.");
         Animator modelAnimator = model.GetComponentInChildren<Animator>();
@@ -79,15 +86,10 @@ public class TestvisRigImportTests
             Assert.IsNotEmpty(AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>(),
                 $"Animation clip is missing: {path}");
 
-            Avatar clipAvatar = AssetDatabase.LoadAllAssetsAtPath(path)
-                .OfType<Avatar>()
-                .FirstOrDefault();
-            Assert.IsNotNull(clipAvatar, $"Animation Avatar is missing: {path}");
-            Assert.IsTrue(clipAvatar.isValid, $"Animation Avatar is invalid: {path}");
-            Assert.IsTrue(clipAvatar.isHuman, $"Animation Avatar is not Humanoid: {path}");
-            CollectionAssert.AreEqual(modelMapping, GetMapping(clipAvatar, requiredBones), path);
-            var clipSkeleton = clipAvatar.humanDescription.skeleton
-                .ToDictionary(bone => bone.name);
+            Assert.AreEqual(ModelImporterAvatarSetup.CopyFromOther, importer.avatarSetup, path);
+            Assert.AreSame(modelAvatar, importer.sourceAvatar,
+                $"{path} must copy the player's Avatar for Humanoid retargeting.");
+            Assert.IsTrue(importer.importAnimation, $"{path} must import animation clips.");
             foreach (string boneName in new[]
                      {
                          "mixamorig:Hips",
@@ -97,13 +99,11 @@ public class TestvisRigImportTests
                          "mixamorig:RightLeg"
                      })
             {
-                if (modelSkeleton.TryGetValue(boneName, out SkeletonBone modelBone) &&
-                    clipSkeleton.TryGetValue(boneName, out SkeletonBone clipBone))
+                if (modelSkeleton.TryGetValue(boneName, out SkeletonBone modelBone))
                 {
                     TestContext.WriteLine(
-                        $"{fileName} {boneName}: restRotationDelta=" +
-                        $"{Quaternion.Angle(modelBone.rotation, clipBone.rotation):F1}deg, " +
-                        $"restPositionDelta={Vector3.Distance(modelBone.position, clipBone.position):F3}m");
+                        $"{fileName} {boneName}: playerRestRotation={modelBone.rotation}, " +
+                        $"playerRestPosition={modelBone.position}");
                 }
             }
 
@@ -143,11 +143,13 @@ public class TestvisRigImportTests
             Assert.IsNotNull(visual, "The active Player has no Testvis child.");
             Animator animator = visual.GetComponentInChildren<Animator>();
             Assert.IsNotNull(animator, "The active Testvis model has no Animator.");
-            Avatar modelAvatar = AssetDatabase.LoadAllAssetsAtPath(ActiveModelPath)
+            Avatar modelAvatar = AssetDatabase.LoadAllAssetsAtPath(ModelPath)
                 .OfType<Avatar>()
                 .First();
             Assert.AreSame(modelAvatar, animator.avatar,
                 "The active Animator must use the newly imported model's Humanoid Avatar.");
+            Assert.IsTrue(animator.avatar.isValid && animator.avatar.isHuman,
+                "The active Animator Avatar must be a valid Humanoid Avatar.");
             Component animationDriver = player.GetComponent(GetAnimationDriverType());
             Assert.IsNotNull(animationDriver, "The Player has no HumanoidAnimationDriver.");
             Assert.AreSame(animator, GetDrivenAnimator(animationDriver),
@@ -158,6 +160,28 @@ public class TestvisRigImportTests
                 AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath),
                 animator.runtimeAnimatorController,
                 "The active Player is not using TestvisMovement.");
+            AnimatorController activeController =
+                AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            var controllerStates = activeController.layers[0].stateMachine.states
+                .ToDictionary(state => state.state.name, state => state.state);
+            foreach (var stateClip in new[]
+                     {
+                         (State: "Walk", Path: $"{AnimationFolder}/Testvis@Standard Walk.fbx"),
+                         (State: "Run", Path: $"{AnimationFolder}/Testvis@Fast Run.fbx"),
+                         (State: "Jump", Path: $"{AnimationFolder}/Testvis@Jumping Up.fbx")
+                     })
+            {
+                AnimationClip importedClip = AssetDatabase.LoadAllAssetsAtPath(stateClip.Path)
+                    .OfType<AnimationClip>()
+                    .First(clip => !clip.name.StartsWith("__preview__"));
+                Assert.IsTrue(importedClip.humanMotion,
+                    $"{stateClip.Path} is not imported as a Humanoid clip.");
+                ModelImporter clipImporter = AssetImporter.GetAtPath(stateClip.Path) as ModelImporter;
+                Assert.AreEqual(ModelImporterAvatarSetup.CopyFromOther, clipImporter.avatarSetup);
+                Assert.AreSame(modelAvatar, clipImporter.sourceAvatar);
+                Assert.AreSame(importedClip, controllerStates[stateClip.State].motion,
+                    $"The {stateClip.State} state does not use its newly imported clip.");
+            }
             Assert.Less(Vector3.Distance(visual.localScale, Vector3.one), 0.001f,
                 "The active visual prefab has a non-unit scale.");
             Assert.Less(Quaternion.Angle(visual.localRotation, Quaternion.identity), 0.01f,
