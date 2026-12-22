@@ -14,6 +14,7 @@ using UnityEngine.EventSystems;
 public class TestvisRigImportTests
 {
     const string ModelPath = "Assets/Characters/Testvis/Testvis.fbx";
+    const string ActiveModelPath = "Assets/Characters/Testvis.fbx";
     const string AnimationFolder = "Assets/Characters/Animations/Testvis";
     const string ControllerPath = "Assets/Characters/Animations/TestvisMovement.controller";
     const string ScenePath = "Assets/Scenes/SampleScene.unity";
@@ -138,15 +139,21 @@ public class TestvisRigImportTests
         try
         {
             GameObject player = scene.GetRootGameObjects().First(root => root.name == "Player");
-            Transform visual = player.transform.Find("TestvisVisual");
-            Assert.IsNotNull(visual, "The active Player has no TestvisVisual child.");
+            Transform visual = player.transform.Find("Testvis");
+            Assert.IsNotNull(visual, "The active Player has no Testvis child.");
             Animator animator = visual.GetComponentInChildren<Animator>();
-            Assert.IsNotNull(animator, "The active TestvisVisual has no Animator.");
-            Avatar modelAvatar = AssetDatabase.LoadAllAssetsAtPath(ModelPath)
+            Assert.IsNotNull(animator, "The active Testvis model has no Animator.");
+            Avatar modelAvatar = AssetDatabase.LoadAllAssetsAtPath(ActiveModelPath)
                 .OfType<Avatar>()
                 .First();
             Assert.AreSame(modelAvatar, animator.avatar,
-                "The active Animator must use the mesh model's Humanoid Avatar.");
+                "The active Animator must use the newly imported model's Humanoid Avatar.");
+            Component animationDriver = player.GetComponent(GetAnimationDriverType());
+            Assert.IsNotNull(animationDriver, "The Player has no HumanoidAnimationDriver.");
+            Assert.AreSame(animator, GetDrivenAnimator(animationDriver),
+                "The Player animation driver must target the active Testvis Animator.");
+            Assert.IsTrue(animator.isActiveAndEnabled,
+                "The Player animation driver target must be active.");
             Assert.AreSame(
                 AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath),
                 animator.runtimeAnimatorController,
@@ -176,6 +183,24 @@ public class TestvisRigImportTests
             .GetField("m_InvertInput").GetValue(xAxis);
         Assert.IsFalse(invertInput,
             $"{description} must not invert rightward touch look input.");
+    }
+
+    static Type GetAnimationDriverType()
+    {
+        Type type = Type.GetType("HumanoidAnimationDriver, Assembly-CSharp");
+        Assert.IsNotNull(type, "HumanoidAnimationDriver type is missing.");
+        return type;
+    }
+
+    static Animator GetDrivenAnimator(Component animationDriver)
+    {
+        return (Animator)animationDriver.GetType().GetField("Animator").GetValue(animationDriver);
+    }
+
+    static void SetDriverMotion(Component animationDriver, float speed, bool grounded)
+    {
+        animationDriver.GetType().GetMethod("SetMotion")
+            .Invoke(animationDriver, new object[] { speed, grounded });
     }
 
     [Test]
@@ -218,6 +243,8 @@ public class TestvisRigImportTests
         Animator editModeAnimator = instance.GetComponentInChildren<Animator>();
         editModeAnimator.runtimeAnimatorController = controller;
         editModeAnimator.applyRootMotion = false;
+        Component animationDriver = instance.AddComponent(GetAnimationDriverType());
+        animationDriver.GetType().GetField("Animator").SetValue(animationDriver, editModeAnimator);
 
         yield return new EnterPlayMode();
 
@@ -225,7 +252,18 @@ public class TestvisRigImportTests
         Assert.IsNotNull(instance, "Testvis instance did not survive the Play Mode transition.");
         Animator animator = instance.GetComponentInChildren<Animator>();
         SkinnedMeshRenderer renderer = instance.GetComponentInChildren<SkinnedMeshRenderer>();
+        animationDriver = instance.GetComponent(GetAnimationDriverType());
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        SetDriverMotion(animationDriver, 0.65f, true);
+        for (int frame = 0; frame < 20; frame++)
+            yield return null;
+        bool driverTransitionsToWalk = animator.GetCurrentAnimatorStateInfo(0).IsName("Walk");
+
+        SetDriverMotion(animationDriver, 2f, true);
+        for (int frame = 0; frame < 20; frame++)
+            yield return null;
+        bool driverTransitionsToRun = animator.GetCurrentAnimatorStateInfo(0).IsName("Run");
+
         bool baseLayerEnabled = animator.GetLayerWeight(0) > 0.99f;
         Quaternion idleLeftKnee = default;
         Quaternion walkLeftKnee = default;
@@ -273,6 +311,10 @@ public class TestvisRigImportTests
         Assert.IsTrue(allStatesUpright, "A controller state fails to animate upright or was not entered.");
         Assert.IsTrue(allStatesHaveClips, "A controller state has no animation clip.");
         Assert.IsTrue(baseLayerEnabled, "The Animator base layer is disabled.");
+        Assert.IsTrue(driverTransitionsToWalk,
+            "HumanoidAnimationDriver Speed input did not transition Idle to Walk.");
+        Assert.IsTrue(driverTransitionsToRun,
+            "HumanoidAnimationDriver Speed input did not transition Walk to Run.");
         Assert.IsTrue(idleAndWalkAnatomical,
             "The head and feet do not remain on the expected sides of the hips during idle/walk.");
         Assert.Greater(leftKneeMotion, 2f, "The walk clip does not animate the left leg differently from idle.");
